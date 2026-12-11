@@ -4,7 +4,7 @@
 
 ---
 
-## 📊 Status do Projeto
+## 📊 Matriz de Maturidade
 
 | Área                            |     Status     | Cobertura / Estado                                                 |
 | :------------------------------ | :------------: | :----------------------------------------------------------------- |
@@ -15,7 +15,7 @@
 
 ---
 
-## 🎯 Grandes Épicos & Backlog
+## 📌 Backlog & Próximas Evoluções
 
 ### 1. 📋 Versão 1: Fundação & Deploy
 
