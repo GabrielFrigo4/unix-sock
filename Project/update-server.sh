@@ -20,7 +20,7 @@ if [ -z "${KEY}" ] || [ ! -f "${KEY}" ]; then
 	done
 fi
 
-SERVER_IP="${PERSONAL_SERVER_IP:-144.22.210.65}"
+SERVER_IP="${PERSONAL_SERVER_IP:-}"
 SERVER_USER="${PERSONAL_SERVER_USER:-ubuntu}"
 USER_HOST="${SERVER_USER}@${SERVER_IP}"
 TARGET_PATH="/home/${SERVER_USER}/game/${1}"

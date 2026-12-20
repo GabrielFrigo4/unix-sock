@@ -1,5 +1,5 @@
 # ----------------------------------------------------------------
-# Git Ignore: Posix Socket
+# Git Ignore: Sovereign Project Template
 # ----------------------------------------------------------------
 
 # ================================================================
@@ -101,47 +101,3 @@ vgcore.*
 *.asc
 id_rsa*
 id_ed25519*
-
-# ================================================================
-# PROJECT & STACK SPECIFIC ARTIFACTS
-# ================================================================
-!Project/.vscode/settings.json
-*.d
-*.o
-*.ko
-*.obj
-*.elf
-*.ilk
-*.map
-*.exp
-*.gch
-*.pch
-*.lib
-*.a
-*.la
-*.lo
-*.dll
-*.so
-*.so.*
-*.dylib
-*.exe
-*.out
-*.app
-*.i*86
-*.x86_64
-*.hex
-*.dSYM/
-*.su
-*.idb
-*.pdb
-*.mod*
-*.cmd
-.tmp_versions/
-modules.order
-Module.symvers
-Mkfile.old
-dkms.conf
-data/
-game.exe
-game
-compile_commands.json

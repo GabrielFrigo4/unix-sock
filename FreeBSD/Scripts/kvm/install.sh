@@ -6,7 +6,7 @@ set -eu
 
 sudo mv "FreeBSD.iso" "/var/lib/libvirt/images/"
 
-FREEBSD_VER="$(osinfo-query os | awk '$(1) ~ /^freebsd/ {print $(1)}' | sort -V | tail -n 1)"
+FREEBSD_VER="$(osinfo-query os | awk '$1 ~ /^freebsd/ {print $1}' | sort -V | tail -n 1)"
 
 virt-install \
   --connect qemu:///system \
