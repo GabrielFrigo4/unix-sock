@@ -42,6 +42,8 @@ $RECYCLE.BIN/
 # ================================================================
 # BUILD OUTPUTS & DEPENDENCY CACHES
 # ================================================================
+Project/game
+Project/data/
 bin/
 build/
 dist/

@@ -4,9 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* ── Configuração de Rede ────────────────────────────────── */
-
-constexpr uint16_t PORT = 443 * 80 + 1;
-constexpr const char IP[] = "localhost";
+enum { DEFAULT_PORT = 35441 };
+static const char DEFAULT_BIND_IP[] = "localhost";
+enum { MAX_WORKERS = 64 };
 
 #endif

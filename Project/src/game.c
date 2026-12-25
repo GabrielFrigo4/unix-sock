@@ -1,160 +1,376 @@
+#include "game.h"
+#include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/types.h>
-#include <time.h>
 #include <unistd.h>
 
-#include "game.h"
+static const char DATA_DIR[] = "./data";
+static const char LOCK_FILE[] = "./data/.rooms.lock";
+enum { PATH_BUF = 160 };
+enum { FILE_BUF = 2048 };
 
-/* ── Definições e Estado ─────────────────────────────────── */
-
-constexpr char DATA_DIR[] = "./data/";
-constexpr char ROOM_PREFIX[] = "sala_";
-constexpr size_t ROOM_PREFIX_LEN = sizeof(ROOM_PREFIX) - 1;
-constexpr char ROOM_SUFFIX[] = ".json";
-constexpr size_t PATH_BUF = 256;
-constexpr size_t FILE_BUF = 1024;
-
-/* ── Combinações vencedoras ──────────────────────────────── */
-
-static const size_t WIN_COMBOS[8][3] = {
-    {0, 1, 2}, {3, 4, 5}, {6, 7, 8}, {0, 3, 6}, {1, 4, 7}, {2, 5, 8}, {0, 4, 8}, {2, 4, 6}
+static const size_t WIN_PATTERNS[8][3] = {
+    {0, 1, 2}, {3, 4, 5}, {6, 7, 8}, {0, 3, 6}, {1, 4, 7}, {2, 5, 8}, {0, 4, 8}, {2, 4, 6},
 };
 
-/* ── Helpers internos ────────────────────────────────────── */
+bool game_ensure_data_dir(void)
+{
+	if (mkdir(DATA_DIR, 0755) == 0 || errno == EEXIST)
+	{
+		return true;
+	}
+	return false;
+}
+
+#ifndef LOCK_EX
+#define LOCK_EX F_WRLCK
+#endif
+#ifndef LOCK_SH
+#define LOCK_SH F_RDLCK
+#endif
+#ifndef LOCK_UN
+#define LOCK_UN F_UNLCK
+#endif
+
+static int acquire_data_lock(int lock_op)
+{
+	if (!game_ensure_data_dir())
+	{
+		return -1;
+	}
+	const int fd = open(LOCK_FILE, O_CREAT | O_RDWR | O_CLOEXEC, 0644);
+	if (fd < 0)
+	{
+		return -1;
+	}
+	struct flock fl = {
+	    .l_type = (short)lock_op,
+	    .l_whence = SEEK_SET,
+	    .l_start = 0,
+	    .l_len = 0,
+	};
+	while (fcntl(fd, F_SETLKW, &fl) < 0)
+	{
+		if (errno != EINTR)
+		{
+			close(fd);
+			return -1;
+		}
+	}
+	return fd;
+}
+
+static void release_data_lock(int fd)
+{
+	if (fd >= 0)
+	{
+		struct flock fl = {
+		    .l_type = F_UNLCK,
+		    .l_whence = SEEK_SET,
+		    .l_start = 0,
+		    .l_len = 0,
+		};
+		(void)fcntl(fd, F_SETLK, &fl);
+		close(fd);
+	}
+}
+
+bool game_is_valid_room_id(const char *room_id)
+{
+	if (room_id == nullptr)
+	{
+		return false;
+	}
+	for (size_t i = 0; i < ROOM_ID_SIZE - 1; i++)
+	{
+		const unsigned char ch = (unsigned char)room_id[i];
+		if (!(isupper(ch) || isdigit(ch)))
+		{
+			return false;
+		}
+	}
+	return room_id[ROOM_ID_SIZE - 1] == '\0';
+}
+
+bool game_json_append_escaped(char *out, size_t cap, size_t *offset, const char *src)
+{
+	if (out == nullptr || offset == nullptr || src == nullptr || *offset >= cap)
+	{
+		return false;
+	}
+
+	for (const unsigned char *p = (const unsigned char *)src; *p != '\0'; p++)
+	{
+		const char *esc = nullptr;
+		char unicode_buf[7];
+		if (*p == '"')
+		{
+			esc = "\\\"";
+		}
+		else if (*p == '\\')
+		{
+			esc = "\\\\";
+		}
+		else if (*p == '\b')
+		{
+			esc = "\\b";
+		}
+		else if (*p == '\f')
+		{
+			esc = "\\f";
+		}
+		else if (*p == '\n')
+		{
+			esc = "\\n";
+		}
+		else if (*p == '\r')
+		{
+			esc = "\\r";
+		}
+		else if (*p == '\t')
+		{
+			esc = "\\t";
+		}
+		else if (*p < 0x20)
+		{
+			snprintf(unicode_buf, sizeof(unicode_buf), "\\u%04x", (unsigned int)*p);
+			esc = unicode_buf;
+		}
+
+		if (esc != nullptr)
+		{
+			const size_t elen = strlen(esc);
+			if (*offset + elen >= cap)
+			{
+				return false;
+			}
+			memcpy(out + *offset, esc, elen);
+			*offset += elen;
+		}
+		else
+		{
+			if (*offset + 1 >= cap)
+			{
+				return false;
+			}
+			out[(*offset)++] = (char)*p;
+		}
+	}
+	out[*offset] = '\0';
+	return true;
+}
+
+static bool append_raw(char *out, size_t cap, size_t *offset, const char *text)
+{
+	const size_t len = strlen(text);
+	if (*offset + len >= cap)
+	{
+		return false;
+	}
+	memcpy(out + *offset, text, len);
+	*offset += len;
+	out[*offset] = '\0';
+	return true;
+}
 
 static void build_filepath(char *out, size_t out_size, const char *room_id)
 {
-	snprintf(out, out_size, "%ssala_%s.json", DATA_DIR, room_id);
+	snprintf(out, out_size, "%s/sala_%s.json", DATA_DIR, room_id);
 }
 
-static char symbol_to_char(const game_symbol_t s)
+static char symbol_to_char(game_symbol_t sym)
 {
-	if (s == SYMBOL_X)
+	if (sym == SYMBOL_X)
+	{
 		return 'X';
-	if (s == SYMBOL_O)
+	}
+	if (sym == SYMBOL_O)
+	{
 		return 'O';
+	}
 	return '\0';
 }
 
-static game_symbol_t char_to_symbol(const char c)
+static game_symbol_t char_to_symbol(char c)
 {
 	if (c == 'X')
+	{
 		return SYMBOL_X;
+	}
 	if (c == 'O')
+	{
 		return SYMBOL_O;
+	}
 	return SYMBOL_NONE;
 }
 
-/* ── JSON Parsing (formato controlado) ───────────────────── */
+static const char *find_json_value(const char *json, const char *key)
+{
+	char pattern[64];
+	const int n = snprintf(pattern, sizeof(pattern), "\"%s\"", key);
+	if (n <= 0 || (size_t)n >= sizeof(pattern))
+	{
+		return nullptr;
+	}
+	const char *pos = strstr(json, pattern);
+	if (pos == nullptr)
+	{
+		return nullptr;
+	}
+	pos += (size_t)n;
+	while (*pos == ' ' || *pos == '\t' || *pos == '\n' || *pos == '\r')
+	{
+		pos++;
+	}
+	if (*pos != ':')
+	{
+		return nullptr;
+	}
+	pos++;
+	while (*pos == ' ' || *pos == '\t' || *pos == '\n' || *pos == '\r')
+	{
+		pos++;
+	}
+	return pos;
+}
+
+static bool parse_json_string_at(const char *pos, char *out, size_t out_size)
+{
+	if (pos == nullptr || *pos != '"' || out == nullptr || out_size == 0)
+	{
+		return false;
+	}
+	pos++;
+	size_t i = 0;
+	while (*pos != '\0' && *pos != '"')
+	{
+		char ch = *pos++;
+		if (ch == '\\')
+		{
+			if (*pos == '\0')
+			{
+				return false;
+			}
+			const char esc = *pos++;
+			switch (esc)
+			{
+			case '"':
+			case '\\':
+			case '/':
+				ch = esc;
+				break;
+			case 'b':
+				ch = '\b';
+				break;
+			case 'f':
+				ch = '\f';
+				break;
+			case 'n':
+				ch = '\n';
+				break;
+			case 'r':
+				ch = '\r';
+				break;
+			case 't':
+				ch = '\t';
+				break;
+			default:
+				ch = esc;
+				break;
+			}
+		}
+		if (i + 1 < out_size)
+		{
+			out[i++] = ch;
+		}
+	}
+	if (*pos != '"')
+	{
+		return false;
+	}
+	out[i] = '\0';
+	return true;
+}
 
 static bool json_extract_string(const char *json, const char *key, char *out, size_t out_size)
 {
-	char pattern[128];
-	snprintf(pattern, sizeof(pattern), "\"%s\":\"", key);
-
-	const char *start = strstr(json, pattern);
-	if (!start)
-		return false;
-
-	start += strlen(pattern);
-	const char *end = strchr(start, '"');
-	if (!end)
-		return false;
-
-	size_t len = (size_t)(end - start);
-	if (len >= out_size)
-		len = out_size - 1;
-
-	memcpy(out, start, len);
-	out[len] = '\0';
-	return true;
+	return parse_json_string_at(find_json_value(json, key), out, out_size);
 }
 
 static bool json_extract_nullable_string(
     const char *json, const char *key, char *out, size_t out_size, bool *is_null
 )
 {
-	char pattern[128];
-	snprintf(pattern, sizeof(pattern), "\"%s\":", key);
-
-	const char *start = strstr(json, pattern);
-	if (!start)
+	const char *pos = find_json_value(json, key);
+	if (pos == nullptr)
+	{
 		return false;
-
-	start += strlen(pattern);
-
-	if (strncmp(start, "null", 4) == 0)
+	}
+	if (strncmp(pos, "null", 4) == 0)
 	{
 		*is_null = true;
 		out[0] = '\0';
 		return true;
 	}
-
 	*is_null = false;
-	if (*start != '"')
-		return false;
-	start++;
-
-	const char *end = strchr(start, '"');
-	if (!end)
-		return false;
-
-	size_t len = (size_t)(end - start);
-	if (len >= out_size)
-		len = out_size - 1;
-
-	memcpy(out, start, len);
-	out[len] = '\0';
-	return true;
+	return parse_json_string_at(pos, out, out_size);
 }
 
-static bool json_extract_long(const char *json, const char *key, long long *out)
+static bool json_extract_int64(const char *json, const char *key, int64_t *out)
 {
-	char pattern[128];
-	snprintf(pattern, sizeof(pattern), "\"%s\":", key);
-
-	const char *start = strstr(json, pattern);
-	if (!start)
+	const char *pos = find_json_value(json, key);
+	if (pos == nullptr)
+	{
 		return false;
-
-	start += strlen(pattern);
-	*out = strtoll(start, nullptr, 10);
+	}
+	if (!isdigit((unsigned char)*pos) && *pos != '-')
+	{
+		return false;
+	}
+	errno = 0;
+	char *end = nullptr;
+	const long long val = strtoll(pos, &end, 10);
+	if (errno != 0 || end == pos)
+	{
+		return false;
+	}
+	*out = (int64_t)val;
 	return true;
 }
 
 static bool parse_board(const char *json, char board[BOARD_SIZE])
 {
-	const char *pos = strstr(json, "\"board\":[");
-	if (!pos)
+	const char *pos = find_json_value(json, "board");
+	if (pos == nullptr || *pos != '[')
+	{
 		return false;
-
-	pos += strlen("\"board\":[");
-
+	}
+	pos++;
 	for (size_t i = 0; i < BOARD_SIZE; i++)
 	{
-		while (*pos == ' ' || *pos == ',')
+		while (*pos == ' ' || *pos == ',' || *pos == '\t' || *pos == '\n' || *pos == '\r')
+		{
 			pos++;
-
+		}
 		if (*pos != '"')
+		{
 			return false;
+		}
 		pos++;
-
 		if (*pos == '"')
 		{
 			board[i] = '\0';
 			pos++;
 		}
-		else if (*pos == 'X' || *pos == 'O')
+		else if ((*pos == 'X' || *pos == 'O') && pos[1] == '"')
 		{
 			board[i] = *pos;
-			pos++;
-			if (*pos != '"')
-				return false;
-			pos++;
+			pos += 2;
 		}
 		else
 		{
@@ -164,60 +380,67 @@ static bool parse_board(const char *json, char board[BOARD_SIZE])
 	return true;
 }
 
-static bool load_room(const char *room_id, game_room_t *room)
+static bool load_room_unlocked(const char *room_id, game_room_t *room)
 {
 	char filepath[PATH_BUF];
 	build_filepath(filepath, sizeof(filepath), room_id);
 
-	FILE *const f = fopen(filepath, "r");
-	if (!f)
+	FILE *f = fopen(filepath, "rb");
+	if (f == nullptr)
+	{
 		return false;
+	}
 
-	char buf[FILE_BUF] = {};
+	char buf[FILE_BUF];
 	const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
 	fclose(f);
 	buf[n] = '\0';
 
+	memset(room, 0, sizeof(*room));
 	if (!parse_board(buf, room->board))
+	{
 		return false;
+	}
 
-	char turn_str[4] = {};
+	char turn_str[4] = {0};
 	if (!json_extract_string(buf, "turn", turn_str, sizeof(turn_str)))
+	{
 		return false;
+	}
 	room->turn = char_to_symbol(turn_str[0]);
-
-	const char *players_start = strstr(buf, "\"players\":{");
-	if (!players_start)
+	if (room->turn == SYMBOL_NONE)
+	{
 		return false;
+	}
 
-	char player_section[256] = {};
-	const char *brace = strchr(players_start, '{');
-	if (!brace)
+	const char *players_pos = find_json_value(buf, "players");
+	if (players_pos == nullptr || *players_pos != '{')
+	{
 		return false;
-
-	const char *brace_end = strchr(brace, '}');
-	if (!brace_end)
+	}
+	if (!json_extract_string(players_pos, "X", room->player_x, sizeof(room->player_x)))
+	{
 		return false;
+	}
 
-	size_t section_len = (size_t)(brace_end - brace + 1);
-	if (section_len >= sizeof(player_section))
+	bool o_null = false;
+	if (!json_extract_nullable_string(
+	        players_pos, "O", room->player_o, sizeof(room->player_o), &o_null
+	    ))
+	{
 		return false;
-	memcpy(player_section, brace, section_len);
-	player_section[section_len] = '\0';
-
-	json_extract_string(player_section, "X", room->player_x, sizeof(room->player_x));
-
-	bool o_is_null = false;
-	json_extract_nullable_string(
-	    player_section, "O", room->player_o, sizeof(room->player_o), &o_is_null
-	);
-	if (o_is_null)
+	}
+	if (o_null)
+	{
 		room->player_o[0] = '\0';
+	}
 
 	bool winner_null = false;
-	char winner_str[16] = {};
-	json_extract_nullable_string(buf, "winner", winner_str, sizeof(winner_str), &winner_null);
-
+	char winner_str[16] = {0};
+	if (!json_extract_nullable_string(buf, "winner", winner_str, sizeof(winner_str), &winner_null))
+	{
+		return false;
+	}
 	if (winner_null)
 	{
 		room->winner = SYMBOL_NONE;
@@ -234,469 +457,636 @@ static bool load_room(const char *room_id, game_room_t *room)
 		room->is_draw = false;
 	}
 
-	long long ts = 0;
-	json_extract_long(buf, "createdAt", &ts);
-	room->created_at = (time_t)ts;
+	int64_t created_ts = 0;
+	if (!json_extract_int64(buf, "createdAt", &created_ts))
+	{
+		return false;
+	}
+	room->created_at = (time_t)created_ts;
 
+	int64_t finished_ts = 0;
+	if (json_extract_int64(buf, "finishedAt", &finished_ts) && finished_ts > 0)
+	{
+		room->finished_at = (time_t)finished_ts;
+	}
+	else
+	{
+		room->finished_at = 0;
+	}
 	return true;
 }
 
-/* ── Serialização JSON ───────────────────────────────────── */
-
-static void serialize_room(const game_room_t *room, char *out, size_t out_size)
+static bool serialize_room(const game_room_t *room, char *out, size_t out_size)
 {
-	char board_json[128];
 	size_t off = 0;
+	out[0] = '\0';
 
-	off += (size_t)snprintf(board_json + off, sizeof(board_json) - off, "[");
-
+	if (!append_raw(out, out_size, &off, "{\"board\":["))
+	{
+		return false;
+	}
 	for (size_t i = 0; i < BOARD_SIZE; i++)
 	{
-		const char *sep = (i > 0) ? "," : "";
+		if (i > 0 && !append_raw(out, out_size, &off, ","))
+		{
+			return false;
+		}
 		if (room->board[i] == '\0')
 		{
-			off += (size_t)snprintf(board_json + off, sizeof(board_json) - off, "%s\"\"", sep);
+			if (!append_raw(out, out_size, &off, "\"\""))
+			{
+				return false;
+			}
 		}
 		else
 		{
-			off += (size_t)snprintf(
-			    board_json + off, sizeof(board_json) - off, "%s\"%c\"", sep, room->board[i]
-			);
+			char cell_str[4] = {'"', room->board[i], '"', '\0'};
+			if (!append_raw(out, out_size, &off, cell_str))
+			{
+				return false;
+			}
 		}
 	}
-	snprintf(board_json + off, sizeof(board_json) - off, "]");
 
 	const char *turn_str = (room->turn == SYMBOL_X) ? "X" : "O";
+	if (!append_raw(out, out_size, &off, "],\"turn\":\"") ||
+	    !append_raw(out, out_size, &off, turn_str) ||
+	    !append_raw(out, out_size, &off, "\",\"players\":{\"X\":\"") ||
+	    !game_json_append_escaped(out, out_size, &off, room->player_x) ||
+	    !append_raw(out, out_size, &off, "\",\"O\":"))
+	{
+		return false;
+	}
 
-	char player_o_json[64];
 	if (room->player_o[0] == '\0')
 	{
-		snprintf(player_o_json, sizeof(player_o_json), "null");
+		if (!append_raw(out, out_size, &off, "null"))
+		{
+			return false;
+		}
 	}
 	else
 	{
-		snprintf(player_o_json, sizeof(player_o_json), "\"%.32s\"", room->player_o);
+		if (!append_raw(out, out_size, &off, "\"") ||
+		    !game_json_append_escaped(out, out_size, &off, room->player_o) ||
+		    !append_raw(out, out_size, &off, "\""))
+		{
+			return false;
+		}
 	}
 
-	char winner_json[32];
+	if (!append_raw(out, out_size, &off, "},\"winner\":"))
+	{
+		return false;
+	}
 	if (room->is_draw)
 	{
-		snprintf(winner_json, sizeof(winner_json), "\"Empate\"");
+		if (!append_raw(out, out_size, &off, "\"Empate\""))
+		{
+			return false;
+		}
 	}
 	else if (room->winner != SYMBOL_NONE)
 	{
-		snprintf(winner_json, sizeof(winner_json), "\"%c\"", symbol_to_char(room->winner));
+		char wbuf[4] = {'"', symbol_to_char(room->winner), '"', '\0'};
+		if (!append_raw(out, out_size, &off, wbuf))
+		{
+			return false;
+		}
 	}
 	else
 	{
-		snprintf(winner_json, sizeof(winner_json), "null");
+		if (!append_raw(out, out_size, &off, "null"))
+		{
+			return false;
+		}
 	}
 
-	snprintf(
-	    out,
-	    out_size,
-	    "{\"board\":%s,"
-	    "\"turn\":\"%s\","
-	    "\"players\":{\"X\":\"%.32s\",\"O\":%s},"
-	    "\"winner\":%s,"
-	    "\"createdAt\":%lld}",
-	    board_json,
-	    turn_str,
-	    room->player_x,
-	    player_o_json,
-	    winner_json,
-	    (long long)room->created_at
+	const time_t now = time(nullptr);
+	time_t remaining = ROOM_DURATION_SECS - (now - room->created_at);
+	if (remaining < 0)
+	{
+		remaining = 0;
+	}
+
+	char tail[128];
+	const int n = snprintf(
+	    tail,
+	    sizeof(tail),
+	    ",\"createdAt\":%lld,\"finishedAt\":%lld,\"remainingSecs\":%lld}",
+	    (long long)room->created_at,
+	    (long long)room->finished_at,
+	    (long long)remaining
 	);
+	if (n <= 0 || (size_t)n >= sizeof(tail))
+	{
+		return false;
+	}
+	return append_raw(out, out_size, &off, tail);
 }
 
-static bool save_room(const char *room_id, const game_room_t *room)
+static bool write_all_fd(int fd, const char *buf, size_t len)
 {
-	char filepath[PATH_BUF];
-	build_filepath(filepath, sizeof(filepath), room_id);
-
-	FILE *const f = fopen(filepath, "w");
-	if (!f)
-		return false;
-
-	char json[FILE_BUF];
-	serialize_room(room, json, sizeof(json));
-	fputs(json, f);
-	fclose(f);
+	size_t written = 0;
+	while (written < len)
+	{
+		const ssize_t n = write(fd, buf + written, len - written);
+		if (n < 0)
+		{
+			if (errno == EINTR)
+			{
+				continue;
+			}
+			return false;
+		}
+		written += (size_t)n;
+	}
 	return true;
 }
 
-/* ── Verificação de vitória ──────────────────────────────── */
-
-static void check_winner(game_room_t *room)
+static bool save_room_unlocked(const char *room_id, const game_room_t *room, bool create_exclusive)
 {
-	for (size_t i = 0; i < 8; i++)
+	char json[GAME_JSON_BUFFER];
+	if (!serialize_room(room, json, sizeof(json)))
 	{
-		const size_t a = WIN_COMBOS[i][0];
-		const size_t b = WIN_COMBOS[i][1];
-		const size_t c = WIN_COMBOS[i][2];
-
-		if (room->board[a] != '\0' && room->board[a] == room->board[b] &&
-		    room->board[a] == room->board[c])
-		{
-			room->winner = char_to_symbol(room->board[a]);
-			return;
-		}
+		return false;
 	}
 
-	bool full = true;
-	for (size_t i = 0; i < BOARD_SIZE; i++)
+	char filepath[PATH_BUF];
+	build_filepath(filepath, sizeof(filepath), room_id);
+
+	if (create_exclusive)
 	{
-		if (room->board[i] == '\0')
+		const int fd = open(filepath, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
+		if (fd < 0)
 		{
-			full = false;
+			return false;
+		}
+		const bool ok = write_all_fd(fd, json, strlen(json)) && fsync(fd) == 0;
+		close(fd);
+		if (!ok)
+		{
+			unlink(filepath);
+		}
+		return ok;
+	}
+
+	char tmp_path[PATH_BUF];
+	snprintf(tmp_path, sizeof(tmp_path), "%s/.sala_%s.XXXXXX", DATA_DIR, room_id);
+	const int fd = mkstemp(tmp_path);
+	if (fd < 0)
+	{
+		return false;
+	}
+
+	const bool ok = write_all_fd(fd, json, strlen(json)) && fsync(fd) == 0;
+	close(fd);
+	if (!ok || rename(tmp_path, filepath) != 0)
+	{
+		unlink(tmp_path);
+		return false;
+	}
+	return true;
+}
+
+static bool extract_room_id_from_filename(const char *name, char out[ROOM_ID_SIZE])
+{
+	if (strncmp(name, "sala_", 5) != 0)
+	{
+		return false;
+	}
+	const char *id_start = name + 5;
+	const size_t expected_len = 5 + (ROOM_ID_SIZE - 1) + 5;
+	if (strlen(name) != expected_len || strcmp(id_start + (ROOM_ID_SIZE - 1), ".json") != 0)
+	{
+		return false;
+	}
+	memcpy(out, id_start, ROOM_ID_SIZE - 1);
+	out[ROOM_ID_SIZE - 1] = '\0';
+	return game_is_valid_room_id(out);
+}
+
+typedef bool (*room_visitor_t)(const char *room_id, const char *filename, void *ctx);
+
+static void for_each_room_unlocked(room_visitor_t visitor, void *ctx)
+{
+	DIR *dir = opendir(DATA_DIR);
+	if (dir == nullptr)
+	{
+		return;
+	}
+	const struct dirent *ent;
+	while ((ent = readdir(dir)) != nullptr)
+	{
+		char room_id[ROOM_ID_SIZE];
+		if (!extract_room_id_from_filename(ent->d_name, room_id))
+		{
+			continue;
+		}
+		if (!visitor(room_id, ent->d_name, ctx))
+		{
 			break;
 		}
 	}
-
-	if (full)
-	{
-		room->is_draw = true;
-	}
+	closedir(dir);
 }
 
-/* ── Room: estado terminado? ─────────────────────────────── */
-
-static bool room_is_finished(const game_room_t *room)
+static bool purge_visitor(const char *room_id, const char *filename, void *ctx)
 {
-	return room->winner != SYMBOL_NONE || room->is_draw;
+	const time_t now = *(const time_t *)ctx;
+	char filepath[PATH_BUF];
+	snprintf(filepath, sizeof(filepath), "%s/%s", DATA_DIR, filename);
+
+	game_room_t room;
+	if (!load_room_unlocked(room_id, &room))
+	{
+		unlink(filepath);
+		return true;
+	}
+
+	const bool expired_ttl = (now - room.created_at) > ROOM_DURATION_SECS;
+	const bool is_finished = (room.winner != SYMBOL_NONE) || room.is_draw;
+	const time_t finish_ref = (room.finished_at > 0) ? room.finished_at : room.created_at;
+	const bool expired_grace = is_finished && ((now - finish_ref) > ROOM_GRACE_PERIOD_SECS);
+
+	if (expired_ttl || expired_grace)
+	{
+		unlink(filepath);
+	}
+	return true;
 }
 
-/* ── Interface Pública ───────────────────────────────────── */
-
-void game_ensure_data_dir(void)
+static void purge_expired_unlocked(void)
 {
-	struct stat st = {};
-	if (stat(DATA_DIR, &st) == -1)
-	{
-		mkdir(DATA_DIR, 0755);
-	}
+	const time_t now = time(nullptr);
+	for_each_room_unlocked(purge_visitor, (void *)&now);
 }
 
 void game_purge_expired(void)
 {
-	DIR *const dir = opendir(DATA_DIR);
-	if (!dir)
-		return;
-
-	const time_t now = time(nullptr);
-	struct dirent *ent;
-
-	while ((ent = readdir(dir)) != nullptr)
+	const int lock_fd = acquire_data_lock(LOCK_EX);
+	if (lock_fd < 0)
 	{
-		if (strncmp(ent->d_name, ROOM_PREFIX, ROOM_PREFIX_LEN) != 0)
-			continue;
-
-		char filepath[PATH_BUF];
-		snprintf(filepath, sizeof(filepath), "%s%s", DATA_DIR, ent->d_name);
-
-		const char *id_start = ent->d_name + ROOM_PREFIX_LEN;
-		const char *dot = strstr(id_start, ROOM_SUFFIX);
-		if (!dot)
-			continue;
-
-		char room_id[ROOM_ID_SIZE] = {};
-		size_t id_len = (size_t)(dot - id_start);
-		if (id_len >= sizeof(room_id))
-			continue;
-		memcpy(room_id, id_start, id_len);
-		room_id[id_len] = '\0';
-
-		game_room_t room = {};
-		if (!load_room(room_id, &room))
-		{
-			remove(filepath);
-			continue;
-		}
-
-		const bool expired = (now - room.created_at > ROOM_DURATION_SECS);
-		const bool finished_and_grace = room_is_finished(&room) &&
-		                                (now - room.created_at > ROOM_GRACE_PERIOD_SECS);
-
-		if (expired || finished_and_grace)
-		{
-			remove(filepath);
-		}
+		return;
 	}
-	closedir(dir);
+	purge_expired_unlocked();
+	release_data_lock(lock_fd);
 }
 
-size_t game_active_count(void)
+static bool count_visitor(const char *room_id, const char *filename, void *ctx)
 {
-	DIR *const dir = opendir(DATA_DIR);
-	if (!dir)
-		return 0;
+	(void)room_id;
+	(void)filename;
+	size_t *count = (size_t *)ctx;
+	(*count)++;
+	return true;
+}
 
-	size_t count = 0;
-	struct dirent *ent;
-
-	while ((ent = readdir(dir)) != nullptr)
+static void check_winner(game_room_t *room)
+{
+	for (size_t p = 0; p < 8; p++)
 	{
-		if (strncmp(ent->d_name, ROOM_PREFIX, ROOM_PREFIX_LEN) != 0)
-			continue;
-
-		const char *id_start = ent->d_name + ROOM_PREFIX_LEN;
-		const char *dot = strstr(id_start, ROOM_SUFFIX);
-		if (!dot)
-			continue;
-
-		char room_id[ROOM_ID_SIZE] = {};
-		size_t id_len = (size_t)(dot - id_start);
-		if (id_len >= sizeof(room_id))
-			continue;
-		memcpy(room_id, id_start, id_len);
-
-		game_room_t room = {};
-		if (load_room(room_id, &room) && !room_is_finished(&room))
+		const char a = room->board[WIN_PATTERNS[p][0]];
+		const char b = room->board[WIN_PATTERNS[p][1]];
+		const char c = room->board[WIN_PATTERNS[p][2]];
+		if (a != '\0' && a == b && b == c)
 		{
-			count++;
+			room->winner = char_to_symbol(a);
+			room->finished_at = time(nullptr);
+			return;
 		}
 	}
-	closedir(dir);
-	return count;
+
+	for (size_t i = 0; i < BOARD_SIZE; i++)
+	{
+		if (room->board[i] == '\0')
+		{
+			return;
+		}
+	}
+	room->is_draw = true;
+	room->finished_at = time(nullptr);
 }
 
 game_error_t game_create_room(
     const char *room_id, const char *player_name, char *out_json, size_t json_size
 )
 {
-	game_ensure_data_dir();
-	game_purge_expired();
-
-	if (game_active_count() >= MAX_ROOMS)
+	if (!game_is_valid_room_id(room_id) || player_name == nullptr || player_name[0] == '\0')
 	{
+		return GAME_ERR_PARSE;
+	}
+
+	const int lock_fd = acquire_data_lock(LOCK_EX);
+	if (lock_fd < 0)
+	{
+		return GAME_ERR_IO;
+	}
+
+	purge_expired_unlocked();
+
+	size_t active = 0;
+	for_each_room_unlocked(count_visitor, &active);
+	if (active >= MAX_ROOMS)
+	{
+		release_data_lock(lock_fd);
 		return GAME_ERR_MAX_ROOMS;
 	}
 
-	char filepath[PATH_BUF];
-	build_filepath(filepath, sizeof(filepath), room_id);
-
-	struct stat st;
-	if (stat(filepath, &st) == 0)
-	{
-		return GAME_ERR_ROOM_FULL;
-	}
-
-	game_room_t room = {};
-	memset(room.board, '\0', BOARD_SIZE);
+	game_room_t room = {0};
 	room.turn = SYMBOL_X;
-	room.winner = SYMBOL_NONE;
-	room.is_draw = false;
+	snprintf(room.player_x, sizeof(room.player_x), "%.32s", player_name);
 	room.created_at = time(nullptr);
 
-	const size_t name_len = strlen(player_name);
-	const size_t copy_len = (name_len < MAX_PLAYER_NAME - 1) ? name_len : MAX_PLAYER_NAME - 1;
-	memcpy(room.player_x, player_name, copy_len);
-	room.player_x[copy_len] = '\0';
-	room.player_o[0] = '\0';
-
-	if (!save_room(room_id, &room))
-		return GAME_ERR_IO;
-
-	if (out_json)
+	if (!save_room_unlocked(room_id, &room, true))
 	{
-		serialize_room(&room, out_json, json_size);
+		release_data_lock(lock_fd);
+		return GAME_ERR_IO;
 	}
 
+	if (out_json != nullptr && json_size > 0)
+	{
+		(void)serialize_room(&room, out_json, json_size);
+	}
+	release_data_lock(lock_fd);
 	return GAME_OK;
 }
 
 game_error_t game_join_room(
-    const char *room_id, const char *player_name, game_symbol_t *out_symbol
+    const char *room_id,
+    const char *player_name,
+    game_symbol_t *out_symbol,
+    char *out_json,
+    size_t json_size
 )
 {
-	game_room_t room = {};
-	if (!load_room(room_id, &room))
+	if (!game_is_valid_room_id(room_id) || player_name == nullptr || player_name[0] == '\0')
+	{
+		return GAME_ERR_PARSE;
+	}
+
+	const int lock_fd = acquire_data_lock(LOCK_EX);
+	if (lock_fd < 0)
+	{
+		return GAME_ERR_IO;
+	}
+
+	purge_expired_unlocked();
+
+	game_room_t room;
+	if (!load_room_unlocked(room_id, &room))
+	{
+		release_data_lock(lock_fd);
 		return GAME_ERR_ROOM_NOT_FOUND;
+	}
 
 	if (strcmp(room.player_x, player_name) == 0)
 	{
 		*out_symbol = SYMBOL_X;
-		return GAME_OK;
 	}
-
-	if (room.player_o[0] != '\0' && strcmp(room.player_o, player_name) == 0)
+	else if (room.player_o[0] == '\0')
 	{
+		snprintf(room.player_o, sizeof(room.player_o), "%.32s", player_name);
 		*out_symbol = SYMBOL_O;
-		return GAME_OK;
-	}
-
-	if (room.player_o[0] == '\0')
-	{
-		const size_t name_len = strlen(player_name);
-		const size_t copy_len = (name_len < MAX_PLAYER_NAME - 1) ? name_len
-		                                                         : MAX_PLAYER_NAME - 1;
-		memcpy(room.player_o, player_name, copy_len);
-		room.player_o[copy_len] = '\0';
-
-		if (!save_room(room_id, &room))
+		if (!save_room_unlocked(room_id, &room, false))
+		{
+			release_data_lock(lock_fd);
 			return GAME_ERR_IO;
-
+		}
+	}
+	else if (strcmp(room.player_o, player_name) == 0)
+	{
 		*out_symbol = SYMBOL_O;
-		return GAME_OK;
+	}
+	else
+	{
+		release_data_lock(lock_fd);
+		return GAME_ERR_ROOM_FULL;
 	}
 
-	return GAME_ERR_ROOM_FULL;
+	if (out_json != nullptr && json_size > 0)
+	{
+		(void)serialize_room(&room, out_json, json_size);
+	}
+	release_data_lock(lock_fd);
+	return GAME_OK;
 }
 
 game_error_t game_make_move(
-    const char *room_id, const char *player_name, const game_symbol_t symbol,
-    const size_t cell_index
+    const char *room_id,
+    const char *player_name,
+    game_symbol_t symbol,
+    size_t cell,
+    char *out_json,
+    size_t json_size
 )
 {
-	if (cell_index >= BOARD_SIZE)
+	if (!game_is_valid_room_id(room_id) || player_name == nullptr)
+	{
+		return GAME_ERR_PARSE;
+	}
+	if (cell >= BOARD_SIZE)
+	{
 		return GAME_ERR_INVALID_CELL;
+	}
 	if (symbol != SYMBOL_X && symbol != SYMBOL_O)
+	{
 		return GAME_ERR_INVALID_SYMBOL;
+	}
 
-	game_room_t room = {};
-	if (!load_room(room_id, &room))
+	const int lock_fd = acquire_data_lock(LOCK_EX);
+	if (lock_fd < 0)
+	{
+		return GAME_ERR_IO;
+	}
+
+	purge_expired_unlocked();
+
+	game_room_t room;
+	if (!load_room_unlocked(room_id, &room))
+	{
+		release_data_lock(lock_fd);
 		return GAME_ERR_ROOM_NOT_FOUND;
+	}
 
-	if (room_is_finished(&room))
+	if (room.winner != SYMBOL_NONE || room.is_draw)
+	{
+		release_data_lock(lock_fd);
 		return GAME_ERR_GAME_OVER;
+	}
 	if (room.turn != symbol)
+	{
+		release_data_lock(lock_fd);
 		return GAME_ERR_NOT_YOUR_TURN;
-
-	if (symbol == SYMBOL_X && strcmp(room.player_x, player_name) != 0)
-	{
-		return GAME_ERR_INVALID_SYMBOL;
-	}
-	if (symbol == SYMBOL_O && strcmp(room.player_o, player_name) != 0)
-	{
-		return GAME_ERR_INVALID_SYMBOL;
 	}
 
-	if (room.board[cell_index] != '\0')
+	const char *expected = (symbol == SYMBOL_X) ? room.player_x : room.player_o;
+	if (expected[0] == '\0' || strcmp(expected, player_name) != 0)
+	{
+		release_data_lock(lock_fd);
+		return GAME_ERR_INVALID_SYMBOL;
+	}
+	if (room.board[cell] != '\0')
+	{
+		release_data_lock(lock_fd);
 		return GAME_ERR_CELL_OCCUPIED;
+	}
 
-	room.board[cell_index] = symbol_to_char(symbol);
-
+	room.board[cell] = symbol_to_char(symbol);
 	check_winner(&room);
-
-	if (!room_is_finished(&room))
+	if (room.winner == SYMBOL_NONE && !room.is_draw)
 	{
 		room.turn = (symbol == SYMBOL_X) ? SYMBOL_O : SYMBOL_X;
 	}
 
-	if (!save_room(room_id, &room))
+	if (!save_room_unlocked(room_id, &room, false))
+	{
+		release_data_lock(lock_fd);
 		return GAME_ERR_IO;
+	}
 
+	if (out_json != nullptr && json_size > 0)
+	{
+		(void)serialize_room(&room, out_json, json_size);
+	}
+	release_data_lock(lock_fd);
 	return GAME_OK;
 }
 
-game_error_t game_get_state(const char *room_id, char *out_json, const size_t json_size)
+game_error_t game_get_state(const char *room_id, char *out_json, size_t json_size)
 {
-	game_room_t room = {};
-	if (!load_room(room_id, &room))
+	if (!game_is_valid_room_id(room_id))
+	{
+		return GAME_ERR_PARSE;
+	}
+
+	const int lock_fd = acquire_data_lock(LOCK_EX);
+	if (lock_fd < 0)
+	{
+		return GAME_ERR_IO;
+	}
+
+	purge_expired_unlocked();
+
+	game_room_t room;
+	if (!load_room_unlocked(room_id, &room))
+	{
+		release_data_lock(lock_fd);
 		return GAME_ERR_ROOM_NOT_FOUND;
+	}
 
-	serialize_room(&room, out_json, json_size);
-	return GAME_OK;
+	const bool ok = serialize_room(&room, out_json, json_size);
+	release_data_lock(lock_fd);
+	return ok ? GAME_OK : GAME_ERR_IO;
 }
 
-game_error_t game_list_rooms(char *out_json, const size_t json_size)
+typedef struct list_ctx
 {
-	game_purge_expired();
+	char *out;
+	size_t cap;
+	size_t off;
+	size_t count;
+} list_ctx_t;
 
-	DIR *const dir = opendir(DATA_DIR);
-	if (!dir)
+static bool list_visitor(const char *room_id, const char *filename, void *ctx)
+{
+	(void)filename;
+	list_ctx_t *lc = (list_ctx_t *)ctx;
+
+	game_room_t room;
+	if (!load_room_unlocked(room_id, &room))
 	{
-		snprintf(out_json, json_size, "[]");
-		return GAME_OK;
+		return true;
+	}
+	if (room.winner != SYMBOL_NONE || room.is_draw)
+	{
+		return true;
 	}
 
-	size_t off = 0;
-	off += (size_t)snprintf(out_json + off, json_size - off, "[");
-
-	bool first = true;
-	struct dirent *ent;
-
-	while ((ent = readdir(dir)) != nullptr)
+	const size_t saved_off = lc->off;
+	bool ok = true;
+	if (lc->count > 0)
 	{
-		if (strncmp(ent->d_name, ROOM_PREFIX, ROOM_PREFIX_LEN) != 0)
-			continue;
-
-		const char *id_start = ent->d_name + ROOM_PREFIX_LEN;
-		const char *dot = strstr(id_start, ROOM_SUFFIX);
-		if (!dot)
-			continue;
-
-		char room_id[ROOM_ID_SIZE] = {};
-		size_t id_len = (size_t)(dot - id_start);
-		if (id_len >= sizeof(room_id))
-			continue;
-		memcpy(room_id, id_start, id_len);
-
-		game_room_t room = {};
-		if (!load_room(room_id, &room))
-			continue;
-		if (room_is_finished(&room))
-			continue;
-
-		const char *sep = first ? "" : ",";
-		first = false;
-
-		char player_o_json[64];
-		if (room.player_o[0] == '\0')
-		{
-			snprintf(player_o_json, sizeof(player_o_json), "null");
-		}
-		else
-		{
-			snprintf(player_o_json, sizeof(player_o_json), "\"%.32s\"", room.player_o);
-		}
-
-		const int written = snprintf(
-		    out_json + off,
-		    json_size - off,
-		    "%s{\"id\":\"%.6s\",\"player_x\":\"%.32s\",\"player_o\":%s}",
-		    sep,
-		    room_id,
-		    room.player_x,
-		    player_o_json
-		);
-
-		if (written < 0 || (size_t)written >= (json_size - off))
-			break;
-		off += (size_t)written;
+		ok = ok && append_raw(lc->out, lc->cap, &lc->off, ",");
 	}
-	closedir(dir);
+	ok = ok && append_raw(lc->out, lc->cap, &lc->off, "{\"id\":\"");
+	ok = ok && append_raw(lc->out, lc->cap, &lc->off, room_id);
+	ok = ok && append_raw(lc->out, lc->cap, &lc->off, "\",\"player_x\":\"");
+	ok = ok && game_json_append_escaped(lc->out, lc->cap, &lc->off, room.player_x);
+	ok = ok && append_raw(lc->out, lc->cap, &lc->off, "\",\"player_o\":");
+	if (room.player_o[0] == '\0')
+	{
+		ok = ok && append_raw(lc->out, lc->cap, &lc->off, "null");
+	}
+	else
+	{
+		ok = ok && append_raw(lc->out, lc->cap, &lc->off, "\"");
+		ok = ok && game_json_append_escaped(lc->out, lc->cap, &lc->off, room.player_o);
+		ok = ok && append_raw(lc->out, lc->cap, &lc->off, "\"");
+	}
+	ok = ok && append_raw(lc->out, lc->cap, &lc->off, "}");
 
-	snprintf(out_json + off, json_size - off, "]");
-	return GAME_OK;
+	if (!ok || lc->off + 2 >= lc->cap)
+	{
+		lc->off = saved_off;
+		lc->out[lc->off] = '\0';
+		return false;
+	}
+	lc->count++;
+	return true;
 }
 
-const char *game_error_string(const game_error_t err)
+size_t game_list_rooms(char *out_json, size_t json_size)
+{
+	if (out_json == nullptr || json_size < 3)
+	{
+		return 0;
+	}
+
+	const int lock_fd = acquire_data_lock(LOCK_EX);
+	if (lock_fd < 0)
+	{
+		memcpy(out_json, "[]", 3);
+		return 2;
+	}
+
+	purge_expired_unlocked();
+
+	list_ctx_t lc = {.out = out_json, .cap = json_size, .off = 0, .count = 0};
+	append_raw(lc.out, lc.cap, &lc.off, "[");
+	for_each_room_unlocked(list_visitor, &lc);
+	append_raw(lc.out, lc.cap, &lc.off, "]");
+
+	release_data_lock(lock_fd);
+	return lc.off;
+}
+
+const char *game_error_message(game_error_t err)
 {
 	switch (err)
 	{
 	case GAME_OK:
 		return "OK";
 	case GAME_ERR_NOT_YOUR_TURN:
-		return "Não é seu turno.";
+		return "Não é a sua vez de jogar.";
 	case GAME_ERR_CELL_OCCUPIED:
-		return "Célula já ocupada.";
+		return "Esta casa já está ocupada.";
 	case GAME_ERR_GAME_OVER:
-		return "O jogo já terminou.";
+		return "A partida já foi encerrada.";
 	case GAME_ERR_INVALID_CELL:
-		return "Célula inválida.";
+		return "Posição de tabuleiro inválida (0-8).";
 	case GAME_ERR_INVALID_SYMBOL:
-		return "Símbolo inválido ou jogador incorreto.";
+		return "Jogador ou símbolo inválido.";
 	case GAME_ERR_ROOM_FULL:
-		return "Sala cheia.";
+		return "A sala já está cheia.";
 	case GAME_ERR_ROOM_NOT_FOUND:
-		return "Sala não encontrada.";
+		return "Sala não encontrada ou expirada.";
 	case GAME_ERR_MAX_ROOMS:
-		return "Limite de salas atingido.";
+		return "Limite máximo de salas simultâneas atingido.";
 	case GAME_ERR_PARSE:
-		return "Erro ao interpretar estado da sala.";
+		return "Dados da requisição inválidos.";
 	case GAME_ERR_IO:
-		return "Erro de leitura/escrita.";
+		return "Erro interno ao persistir estado da sala.";
 	}
 	return "Erro desconhecido.";
 }

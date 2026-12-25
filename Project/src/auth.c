@@ -1,242 +1,256 @@
+#include "auth.h"
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <openssl/rand.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-#include <openssl/evp.h>
+enum { SECRET_LEN = 32 };
+enum { HASH_LEN = 32 };
+enum { SALT_LEN = 16 };
+enum { PBKDF2_ITERATIONS = 100000 };
+enum { MAX_FUTURE_SKEW_SECS = 60 };
 
-#include "auth.h"
+static unsigned char g_hmac_secret[SECRET_LEN];
+static unsigned char g_pass_salt[SALT_LEN];
+static unsigned char g_admin_pass_hash[HASH_LEN];
+static char g_admin_user[AUTH_MAX_CREDENTIAL];
+static bool g_initialized = false;
 
-/* ── Definições e Estado ─────────────────────────────────── */
-
-constexpr size_t SECRET_SIZE = 32;
-constexpr size_t HASH_SIZE = 32;
-constexpr size_t TIMESTAMP_HEX_LEN = 16;
-constexpr size_t HMAC_HEX_LEN = 64;
-constexpr time_t TOKEN_TTL_SECS = 3600;
-
-static unsigned char server_secret[SECRET_SIZE];
-static char admin_user[AUTH_MAX_CREDENTIAL];
-static unsigned char admin_pass_hash[HASH_SIZE];
-static bool initialized = false;
-
-/* ── Helpers internos ────────────────────────────────────── */
-
-static void bytes_to_hex(const unsigned char *in, size_t in_len, char *out)
+static int hex_digit_value(char c)
 {
-	for (size_t i = 0; i < in_len; i++)
+	if (c >= '0' && c <= '9')
 	{
-		snprintf(out + (i * 2), 3, "%02x", in[i]);
+		return c - '0';
 	}
-}
-
-static bool hex_to_bytes(const char *hex, unsigned char *out, size_t out_len)
-{
-	for (size_t i = 0; i < out_len; i++)
+	if (c >= 'a' && c <= 'f')
 	{
-		unsigned int byte_val = 0;
-		if (sscanf(hex + (i * 2), "%2x", &byte_val) != 1)
-			return false;
-		out[i] = (unsigned char)byte_val;
+		return 10 + (c - 'a');
 	}
-	return true;
+	if (c >= 'A' && c <= 'F')
+	{
+		return 10 + (c - 'A');
+	}
+	return -1;
 }
 
-static bool compute_sha256(const void *data, size_t data_len, unsigned char *out)
+static void bytes_to_hex(const unsigned char *bytes, size_t len, char *out)
 {
-	EVP_MD_CTX *ctx = EVP_MD_CTX_new();
-	if (!ctx)
-		return false;
-
-	unsigned int out_len = 0;
-	const int ok = EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) &&
-	               EVP_DigestUpdate(ctx, data, data_len) &&
-	               EVP_DigestFinal_ex(ctx, out, &out_len);
-
-	EVP_MD_CTX_free(ctx);
-	return ok == 1;
-}
-
-static bool compute_hmac_sha256(
-    const unsigned char *key, size_t key_len, const unsigned char *data, size_t data_len,
-    unsigned char *out
-)
-{
-	EVP_MAC *mac = EVP_MAC_fetch(nullptr, "HMAC", nullptr);
-	if (!mac)
-		return false;
-
-	EVP_MAC_CTX *ctx = EVP_MAC_CTX_new(mac);
-	EVP_MAC_free(mac);
-	if (!ctx)
-		return false;
-
-	char digest_name[] = "SHA256";
-	OSSL_PARAM params[] = {
-	    OSSL_PARAM_construct_utf8_string("digest", digest_name, 0), OSSL_PARAM_construct_end()
-	};
-
-	size_t out_len = HASH_SIZE;
-	const int ok = EVP_MAC_init(ctx, key, key_len, params) &&
-	               EVP_MAC_update(ctx, data, data_len) &&
-	               EVP_MAC_final(ctx, out, &out_len, HASH_SIZE);
-
-	EVP_MAC_CTX_free(ctx);
-	return ok == 1;
-}
-
-static bool timing_safe_compare(const unsigned char *a, const unsigned char *b, size_t len)
-{
-	volatile unsigned char diff = 0;
+	static const char HEX[] = "0123456789abcdef";
 	for (size_t i = 0; i < len; i++)
 	{
-		diff |= a[i] ^ b[i];
+		out[i * 2] = HEX[(bytes[i] >> 4) & 0x0F];
+		out[i * 2 + 1] = HEX[bytes[i] & 0x0F];
 	}
-	return diff == 0;
+	out[len * 2] = '\0';
 }
 
-/* ── Geração de token ────────────────────────────────────── */
-
-static bool generate_token(const char *username, char *out_token, size_t token_size)
+static bool hex_to_bytes(const char *hex, unsigned char *out, size_t expected_bytes)
 {
-	if (token_size < AUTH_TOKEN_SIZE)
-		return false;
-
-	const uint64_t now = (uint64_t)time(nullptr);
-	char timestamp_hex[TIMESTAMP_HEX_LEN + 1];
-	snprintf(timestamp_hex, sizeof(timestamp_hex), "%016llx", (unsigned long long)now);
-
-	char payload[256];
-	snprintf(payload, sizeof(payload), "%s:%s", username, timestamp_hex);
-
-	unsigned char hmac_out[HASH_SIZE];
-	if (!compute_hmac_sha256(
-	        server_secret,
-	        SECRET_SIZE,
-	        (const unsigned char *)payload,
-	        strlen(payload),
-	        hmac_out
-	    ))
+	if (strlen(hex) != expected_bytes * 2)
 	{
 		return false;
 	}
-
-	char hmac_hex[HMAC_HEX_LEN + 1];
-	bytes_to_hex(hmac_out, HASH_SIZE, hmac_hex);
-	hmac_hex[HMAC_HEX_LEN] = '\0';
-
-	snprintf(out_token, token_size, "%s%s", timestamp_hex, hmac_hex);
+	for (size_t i = 0; i < expected_bytes; i++)
+	{
+		const int hi = hex_digit_value(hex[i * 2]);
+		const int lo = hex_digit_value(hex[i * 2 + 1]);
+		if (hi < 0 || lo < 0)
+		{
+			return false;
+		}
+		out[i] = (unsigned char)((hi << 4) | lo);
+	}
 	return true;
 }
 
-/* ── Interface Pública ───────────────────────────────────── */
+static bool parse_hex_u64(const char *hex, size_t hex_len, uint64_t *out)
+{
+	uint64_t val = 0;
+	for (size_t i = 0; i < hex_len; i++)
+	{
+		const int d = hex_digit_value(hex[i]);
+		if (d < 0)
+		{
+			return false;
+		}
+		val = (val << 4) | (uint64_t)d;
+	}
+	*out = val;
+	return true;
+}
+
+static bool derive_password_hash(const char *password, unsigned char out_hash[HASH_LEN])
+{
+	return PKCS5_PBKDF2_HMAC(
+	           password,
+	           (int)strlen(password),
+	           g_pass_salt,
+	           (int)SALT_LEN,
+	           PBKDF2_ITERATIONS,
+	           EVP_sha256(),
+	           (int)HASH_LEN,
+	           out_hash
+	       ) == 1;
+}
+
+static bool compute_hmac(const char *payload, size_t payload_len, unsigned char out[HASH_LEN])
+{
+	unsigned int mac_len = 0;
+	unsigned char *res = HMAC(
+	    EVP_sha256(),
+	    g_hmac_secret,
+	    (int)SECRET_LEN,
+	    (const unsigned char *)payload,
+	    payload_len,
+	    out,
+	    &mac_len
+	);
+	return res != nullptr && mac_len == HASH_LEN;
+}
 
 bool auth_init(void)
 {
-	const char *user = getenv("ADMIN_USER");
-	const char *pass = getenv("ADMIN_PASS");
+	g_initialized = false;
 
-	if (!user || user[0] == '\0')
+	const char *env_user = getenv("ADMIN_USER");
+	const char *env_pass = getenv("ADMIN_PASS");
+	const char *allow_default = getenv("ALLOW_DEFAULT_ADMIN");
+
+	if (env_user == nullptr || env_user[0] == '\0' || env_pass == nullptr || env_pass[0] == '\0')
 	{
-		user = "admin";
-		fprintf(stderr, "[WARN]: ADMIN_USER não definido, usando 'admin'.\n");
+		if (allow_default != nullptr && strcmp(allow_default, "1") == 0)
+		{
+			env_user = "admin";
+			env_pass = "admin";
+		}
+		else
+		{
+			fprintf(stderr, "ERRO: Defina ADMIN_USER e ADMIN_PASS antes de iniciar o servidor.\n");
+			return false;
+		}
 	}
 
-	if (!pass || pass[0] == '\0')
+	if (strlen(env_user) >= AUTH_MAX_CREDENTIAL || strlen(env_pass) >= AUTH_MAX_CREDENTIAL)
 	{
-		pass = "admin";
-		fprintf(stderr, "[WARN]: ADMIN_PASS não definido, usando 'admin'.\n");
-	}
-
-	strncpy(admin_user, user, sizeof(admin_user) - 1);
-	admin_user[sizeof(admin_user) - 1] = '\0';
-
-	if (!compute_sha256(pass, strlen(pass), admin_pass_hash))
-	{
-		fprintf(stderr, "[ERRO]: Falha ao gerar hash da senha admin.\n");
+		fprintf(stderr, "ERRO: Credenciais excedem o limite máximo de %zu caracteres.\n", (size_t)(AUTH_MAX_CREDENTIAL - 1));
 		return false;
 	}
 
-	FILE *const urandom = fopen("/dev/urandom", "rb");
-	if (!urandom)
+	if (RAND_bytes(g_hmac_secret, (int)SECRET_LEN) != 1 || RAND_bytes(g_pass_salt, (int)SALT_LEN) != 1)
 	{
-		perror("[ERRO]: fopen /dev/urandom");
+		fprintf(stderr, "ERRO: Falha ao gerar entropia criptográfica.\n");
 		return false;
 	}
 
-	const size_t read_bytes = fread(server_secret, 1, SECRET_SIZE, urandom);
-	fclose(urandom);
-
-	if (read_bytes != SECRET_SIZE)
+	snprintf(g_admin_user, sizeof(g_admin_user), "%s", env_user);
+	if (!derive_password_hash(env_pass, g_admin_pass_hash))
 	{
-		fprintf(stderr, "[ERRO]: Falha ao ler /dev/urandom.\n");
+		fprintf(stderr, "ERRO: Falha ao derivar hash de senha.\n");
 		return false;
 	}
 
-	initialized = true;
-	printf("[INFO]: Módulo de autenticação inicializado (user: %s).\n", admin_user);
+	g_initialized = true;
 	return true;
 }
 
 bool auth_login(const char *username, const char *password, char *out_token, size_t token_size)
 {
-	if (!initialized)
-		return false;
-
-	if (strcmp(username, admin_user) != 0)
-		return false;
-
-	unsigned char input_hash[HASH_SIZE];
-	if (!compute_sha256(password, strlen(password), input_hash))
-		return false;
-
-	if (!timing_safe_compare(input_hash, admin_pass_hash, HASH_SIZE))
-		return false;
-
-	return generate_token(username, out_token, token_size);
-}
-
-bool auth_validate_token(const char *token)
-{
-	if (!initialized)
-		return false;
-
-	const size_t token_len = strlen(token);
-	if (token_len != TIMESTAMP_HEX_LEN + HMAC_HEX_LEN)
-		return false;
-
-	char timestamp_hex[TIMESTAMP_HEX_LEN + 1] = {};
-	memcpy(timestamp_hex, token, TIMESTAMP_HEX_LEN);
-	timestamp_hex[TIMESTAMP_HEX_LEN] = '\0';
-
-	unsigned long long ts_val = 0;
-	if (sscanf(timestamp_hex, "%llx", &ts_val) != 1)
-		return false;
-
-	const time_t now = time(nullptr);
-	if (now - (time_t)ts_val > TOKEN_TTL_SECS)
-		return false;
-	if ((time_t)ts_val > now + 60)
-		return false;
-
-	char payload[256];
-	snprintf(payload, sizeof(payload), "%s:%s", admin_user, timestamp_hex);
-
-	unsigned char expected_hmac[HASH_SIZE];
-	if (!compute_hmac_sha256(
-	        server_secret,
-	        SECRET_SIZE,
-	        (const unsigned char *)payload,
-	        strlen(payload),
-	        expected_hmac
-	    ))
+	if (!g_initialized || username == nullptr || password == nullptr || out_token == nullptr ||
+	    token_size < AUTH_TOKEN_SIZE)
 	{
 		return false;
 	}
 
-	unsigned char received_hmac[HASH_SIZE];
-	if (!hex_to_bytes(token + TIMESTAMP_HEX_LEN, received_hmac, HASH_SIZE))
-		return false;
+	const size_t ulen = strlen(username);
+	const size_t expected_ulen = strlen(g_admin_user);
+	const bool user_ok = (ulen == expected_ulen) &&
+	                     (CRYPTO_memcmp(username, g_admin_user, expected_ulen) == 0);
 
-	return timing_safe_compare(expected_hmac, received_hmac, HASH_SIZE);
+	unsigned char candidate_hash[HASH_LEN];
+	if (!derive_password_hash(password, candidate_hash))
+	{
+		return false;
+	}
+	const bool pass_ok = CRYPTO_memcmp(candidate_hash, g_admin_pass_hash, HASH_LEN) == 0;
+	OPENSSL_cleanse(candidate_hash, sizeof(candidate_hash));
+
+	if (!user_ok || !pass_ok)
+	{
+		return false;
+	}
+
+	const time_t now = time(nullptr);
+	if (now < 0)
+	{
+		return false;
+	}
+
+	char ts_hex[17];
+	snprintf(ts_hex, sizeof(ts_hex), "%016llx", (unsigned long long)(uint64_t)now);
+
+	unsigned char mac[HASH_LEN];
+	if (!compute_hmac(ts_hex, 16, mac))
+	{
+		return false;
+	}
+
+	char mac_hex[HASH_LEN * 2 + 1];
+	bytes_to_hex(mac, HASH_LEN, mac_hex);
+	snprintf(out_token, token_size, "%s.%s", ts_hex, mac_hex);
+	return true;
+}
+
+bool auth_validate_token(const char *token)
+{
+	if (!g_initialized || token == nullptr || strlen(token) != (16 + 1 + HASH_LEN * 2))
+	{
+		return false;
+	}
+	if (token[16] != '.')
+	{
+		return false;
+	}
+
+	uint64_t ts_val = 0;
+	if (!parse_hex_u64(token, 16, &ts_val))
+	{
+		return false;
+	}
+
+	unsigned char provided_mac[HASH_LEN];
+	if (!hex_to_bytes(token + 17, provided_mac, HASH_LEN))
+	{
+		return false;
+	}
+
+	unsigned char expected_mac[HASH_LEN];
+	if (!compute_hmac(token, 16, expected_mac))
+	{
+		return false;
+	}
+
+	if (CRYPTO_memcmp(provided_mac, expected_mac, HASH_LEN) != 0)
+	{
+		return false;
+	}
+
+	const time_t now_signed = time(nullptr);
+	if (now_signed < 0)
+	{
+		return false;
+	}
+	const uint64_t now = (uint64_t)now_signed;
+	if (ts_val > now + MAX_FUTURE_SKEW_SECS)
+	{
+		return false;
+	}
+	if (now > ts_val && (now - ts_val) > AUTH_TOKEN_TTL_SECS)
+	{
+		return false;
+	}
+	return true;
 }

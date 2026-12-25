@@ -3,15 +3,13 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
-/* ── Constantes ──────────────────────────────────────────── */
+enum { AUTH_TOKEN_SIZE = 82 };
+enum { AUTH_MAX_CREDENTIAL = 64 };
+enum { AUTH_TOKEN_TTL_SECS = 3600 };
 
-constexpr size_t AUTH_TOKEN_SIZE = 81;
-constexpr size_t AUTH_MAX_CREDENTIAL = 64;
-
-/* ── Funções de Autenticação ─────────────────────────────── */
-
-bool auth_init(void);
+[[nodiscard]] bool auth_init(void);
 
 [[nodiscard]] bool auth_login(
     const char *username, const char *password, char *out_token, size_t token_size

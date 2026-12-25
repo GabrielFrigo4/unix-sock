@@ -3,59 +3,50 @@
 	<head>
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-		<meta name="author" content="Gabriel Frigo" />
-		<title>Jogo da Velha em C</title>
-
-		<!-- Open Graph Meta Tags -->
-		<meta property="og:title" content="Jogo da Velha em C" />
-		<meta
-			property="og:description"
-			content="Um jogo da velha online multiplayer feito inteiramente em C usando Unix Sockets e um backend RESTful autoritário."
-		/>
-		<meta property="og:image" content="https://game.gabrielfrigo.dev.br/img/game.png" />
+		<title>Jogo da Velha | Lobby</title>
+		<meta property="og:title" content="Jogo da Velha | Lobby" />
+		<meta property="og:description" content="Servidor HTTP/1.1 em C23 com sockets POSIX." />
 		<meta property="og:type" content="website" />
-		<meta property="og:locale" content="pt_BR" />
-		<link rel="icon" type="imagem/png" href="img/game.png" />
+		<meta property="og:image" content="img/game.png" />
+		<link rel="icon" href="img/game.png" type="image/png" />
 		<link rel="stylesheet" href="css/index.css" />
 	</head>
-
 	<body>
-		<div class="container">
-			<div style="text-align: center; margin-bottom: 10px">
+		<main class="container">
+			<header class="lobby-header">
 				<img
 					src="img/game.png"
-					alt="Logo Jogo da Velha"
-					style="width: 80px; height: auto"
+					alt="Jogo da Velha"
+					class="brand-icon"
+					width="48"
+					height="48"
 				/>
-			</div>
-			<h1>❌ Jogo da Velha ⭕</h1>
+				<h1>Jogo da Velha</h1>
+				<p class="subtitle">Servidor HTTP/1.1 em C23 + Sockets POSIX</p>
+			</header>
 
-			<div class="panel">
+			<section class="card">
+				<label for="playerName">Seu Nickname</label>
 				<div class="input-group">
-					<label for="playerName">Seu Nickname:</label>
 					<input
-						type="text"
 						id="playerName"
-						placeholder="Ex: Player1"
+						type="text"
 						maxlength="32"
-						required
+						placeholder="Digite seu apelido..."
+						autocomplete="nickname"
 					/>
+					<button id="btnCreateRoom" type="button" class="btn-primary">
+						Criar Sala
+					</button>
 				</div>
-				<button class="btn-primary" onclick="criarSala()">➕ Criar Nova Sala</button>
-			</div>
+				<p id="lobbyFeedback" class="feedback" role="status" aria-live="polite"></p>
+			</section>
 
-			<div class="panel">
+			<section class="card">
 				<h2>Salas Abertas</h2>
-				<div id="roomList" class="room-grid">
-					<div class="loading">Carregando salas...</div>
-				</div>
-			</div>
-
-			<div class="admin-link">
-				<a href="editor" class="btn-secondary">⚙️ Painel Admin</a>
-			</div>
-		</div>
-
-		<script src="js/index.js"></script>
+				<div id="roomList" class="room-list"></div>
+			</section>
+		</main>
+		<script src="js/index.js" defer></script>
 	</body>
 </html>

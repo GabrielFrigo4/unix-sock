@@ -1,82 +1,67 @@
 <!doctype html>
-<html lang="pt-br">
+<html lang="pt-BR">
 	<head>
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-		<meta name="author" content="Gabriel Frigo" />
-		<title>Gerenciador de Arquivos C</title>
-
-		<!-- Open Graph Meta Tags -->
-		<meta property="og:title" content="Gerenciador de Arquivos C - Admin" />
-		<meta property="og:description" content="Painel de administração." />
-		<meta property="og:image" content="https://game.gabrielfrigo.dev.br/img/editor.png" />
-		<meta property="og:type" content="website" />
-		<meta property="og:locale" content="pt_BR" />
-		<link rel="icon" type="imagem/png" href="img/editor.png" />
+		<title>Editor Admin | POSIX Socket</title>
+		<meta property="og:title" content="Editor Admin | POSIX Socket" />
+		<meta property="og:image" content="img/editor.png" />
+		<link rel="icon" href="img/editor.png" type="image/png" />
 		<link rel="stylesheet" href="css/editor.css" />
 	</head>
-
 	<body>
-		<div id="loginOverlay" class="login-overlay">
-			<div class="login-card">
-				<img
-					src="img/editor.png"
-					alt="Admin"
-					style="width: 48px; height: 48px; margin-bottom: 10px"
-				/>
-				<h2>🔐 Painel Administrativo</h2>
-				<p class="login-subtitle">Autentique-se para continuar</p>
+		<div id="loginOverlay" class="overlay">
+			<form id="loginForm" class="login-card">
+				<img src="img/editor.png" alt="Editor" width="40" height="40" />
+				<h2>Acesso Administrativo</h2>
 				<input
-					type="text"
 					id="adminUser"
+					type="text"
 					placeholder="Usuário"
 					autocomplete="username"
+					required
 				/>
 				<input
-					type="password"
 					id="adminPass"
+					type="password"
 					placeholder="Senha"
 					autocomplete="current-password"
+					required
 				/>
-				<button id="btnLogin">Entrar</button>
-				<div id="loginError" class="login-error"></div>
-			</div>
+				<button id="btnLogin" type="submit">Entrar</button>
+				<p id="loginError" class="error-msg" role="alert"></p>
+			</form>
 		</div>
 
-		<div class="app-layout">
+		<div class="layout">
 			<aside class="sidebar">
-				<div style="display: flex; align-items: center; gap: 10px; margin-bottom: 20px">
-					<img
-						src="img/editor.png"
-						alt="Ícone Editor"
-						style="width: 30px; height: 30px"
-					/>
-					<h3 style="margin: 0">Arquivos em ./data/</h3>
+				<div class="sidebar-header">
+					<img src="img/editor.png" alt="Editor" width="24" height="24" />
+					<h1>Arquivos</h1>
 				</div>
-				<ul id="fileList">
-					<li>Carregando...</li>
-				</ul>
 				<div class="new-file-box">
-					<input type="text" id="newFileName" placeholder="novo.txt" />
-					<button id="btnNovo">Criar</button>
+					<input id="newFileName" type="text" placeholder="novo-arquivo.txt" />
+					<button id="btnNew" type="button">Criar</button>
 				</div>
+				<ul id="fileList"></ul>
 			</aside>
 
-			<main class="editor-area">
-				<h2>Editando: <span id="currentFile">Nenhum arquivo selecionado</span></h2>
-				<textarea
-					id="meuEditor"
-					disabled
-					placeholder="Selecione ou crie um arquivo na lateral..."
-				></textarea>
-				<div class="actions">
-					<button id="btnSalvar" disabled>Salvar Arquivo</button>
-					<button id="btnExcluir" disabled class="btn-danger">Excluir Arquivo</button>
+			<main class="editor-pane">
+				<div class="toolbar">
+					<span id="currentFileLabel">Nenhum arquivo selecionado</span>
+					<div class="toolbar-actions">
+						<button id="btnSave" type="button" disabled>Salvar</button>
+						<button id="btnDelete" type="button" disabled>Excluir</button>
+					</div>
 				</div>
-				<div id="statusMensagem" class="status-oculto"></div>
+				<p id="statusMsg" class="status-msg" role="status" aria-live="polite"></p>
+				<textarea
+					id="fileContent"
+					disabled
+					placeholder="Selecione um arquivo..."
+				></textarea>
 			</main>
 		</div>
-
-		<script src="js/editor.js"></script>
+		<script src="js/editor.js" defer></script>
 	</body>
 </html>

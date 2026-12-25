@@ -1,176 +1,232 @@
+#include "main.h"
+#include "api.h"
+#include "game.h"
+#include "http.h"
+#include "server.h"
 #include <errno.h>
 #include <fcntl.h>
-#include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "api.h"
-#include "http.h"
-#include "main.h"
-#include "server.h"
+static int g_signal_pipe[2] = {-1, -1};
+static volatile sig_atomic_t g_shutdown_requested = 0;
 
-/* ── Definições e Estado ─────────────────────────────────── */
-
-constexpr size_t PIPE_FD_COUNT = 2;
-constexpr size_t POLL_EVENT_COUNT = 2;
-
-static int sig_pipe[PIPE_FD_COUNT];
-
-/* ── Gerenciamento de Sinais (Self-Pipe) ──────────────────── */
-
-static void generic_signal_handler(const int signum)
+static void signal_handler(int sig)
 {
-	const int saved_errno = errno;
-	(void)!write(sig_pipe[1], &signum, sizeof(int));
-	errno = saved_errno;
+	if (sig == SIGINT || sig == SIGTERM)
+	{
+		g_shutdown_requested = 1;
+	}
+	const unsigned char byte = (unsigned char)sig;
+	const ssize_t ignored = write(g_signal_pipe[1], &byte, 1);
+	(void)ignored;
 }
 
-static int setup_self_pipe(void)
+static bool configure_fd_flags(int fd)
 {
-	if (pipe(sig_pipe) == -1)
+	const int flags = fcntl(fd, F_GETFL, 0);
+	if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
 	{
-		perror("[ERRO]: pipe");
-		return -1;
+		return false;
 	}
-
-	const int flags_read = fcntl(sig_pipe[0], F_GETFL, 0);
-	fcntl(sig_pipe[0], F_SETFL, flags_read | O_NONBLOCK);
-
-	const int flags_write = fcntl(sig_pipe[1], F_GETFL, 0);
-	fcntl(sig_pipe[1], F_SETFL, flags_write | O_NONBLOCK);
-
-	const struct sigaction sa = {.sa_handler = generic_signal_handler, .sa_flags = SA_RESTART};
-
-	if (sigaction(SIGINT, &sa, nullptr) == -1 || sigaction(SIGTSTP, &sa, nullptr) == -1 ||
-	    sigaction(SIGCHLD, &sa, nullptr) == -1)
+	const int fd_flags = fcntl(fd, F_GETFD, 0);
+	if (fd_flags < 0 || fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) < 0)
 	{
-		perror("[ERRO]: sigaction");
-		return -1;
+		return false;
 	}
-
-	return sig_pipe[0];
+	return true;
 }
 
-static void process_signals(const int pipe_read_fd, bool *const running)
+static bool setup_signals(void)
 {
-	int signum;
-	while (read(pipe_read_fd, &signum, sizeof(int)) == sizeof(int))
+	if (pipe(g_signal_pipe) != 0)
 	{
-		if (signum == SIGCHLD)
+		return false;
+	}
+	if (!configure_fd_flags(g_signal_pipe[0]) || !configure_fd_flags(g_signal_pipe[1]))
+	{
+		close(g_signal_pipe[0]);
+		close(g_signal_pipe[1]);
+		return false;
+	}
+
+	struct sigaction ignore_sa = {.sa_handler = SIG_IGN};
+	sigemptyset(&ignore_sa.sa_mask);
+	if (sigaction(SIGPIPE, &ignore_sa, nullptr) != 0)
+	{
+		return false;
+	}
+
+	struct sigaction sa = {.sa_handler = signal_handler, .sa_flags = SA_RESTART};
+	sigemptyset(&sa.sa_mask);
+	if (sigaction(SIGINT, &sa, nullptr) != 0 || sigaction(SIGTERM, &sa, nullptr) != 0 ||
+	    sigaction(SIGCHLD, &sa, nullptr) != 0)
+	{
+		return false;
+	}
+	return true;
+}
+
+static size_t reap_children(size_t active_children)
+{
+	while (waitpid(-1, nullptr, WNOHANG) > 0)
+	{
+		if (active_children > 0)
 		{
-			int status;
-			pid_t pid;
-			while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
-			{
-				printf("[INFO]: Zombie reaped (PID: %d)\n", (int)pid);
-			}
-			continue;
-		}
-
-		if (signum == SIGINT || signum == SIGTSTP)
-		{
-			printf("\n[INFO]: Shutdown signal received...\n");
-			*running = false;
+			active_children--;
 		}
 	}
+	return active_children;
 }
 
-/* ── Ciclo de Vida do Processo ───────────────────────────── */
-
-static void handle_child_process(const int server_fd, const int client_socket)
+static void drain_signal_pipe(void)
 {
-	close(server_fd);
-	close(sig_pipe[0]);
-	close(sig_pipe[1]);
-	http_handle_client(client_socket);
-	close(client_socket);
-	_exit(EXIT_SUCCESS);
+	unsigned char buf[32];
+	while (read(g_signal_pipe[0], buf, sizeof(buf)) > 0)
+	{
+	}
 }
 
-static void accept_and_fork(const int server_fd)
+static uint16_t resolve_port(void)
 {
-	struct sockaddr_in client_addr;
-	socklen_t client_len = sizeof(client_addr);
-	const int client_socket = accept(server_fd, (struct sockaddr *)&client_addr, &client_len);
-
-	if (client_socket < 0)
+	const char *env_port = getenv("PORT");
+	if (env_port == nullptr || env_port[0] == '\0')
 	{
-		perror("[ERRO]: accept");
-		return;
+		return DEFAULT_PORT;
 	}
-
-	printf("[INFO]: New socket created: %d\n", client_socket);
-
-	const pid_t pid = fork();
-
-	if (pid < 0)
+	char *end = nullptr;
+	const unsigned long val = strtoul(env_port, &end, 10);
+	if (end == env_port || *end != '\0' || val == 0 || val > 65535)
 	{
-		close(client_socket);
-		perror("[ERRO]: fork");
-		return;
+		return DEFAULT_PORT;
 	}
-
-	if (pid == 0)
-	{
-		handle_child_process(server_fd, client_socket);
-	}
-
-	close(client_socket);
+	return (uint16_t)val;
 }
-
-/* ── Entry Point (Processo Pai) ──────────────────────────── */
 
 int main(void)
 {
-	const int pipe_read_fd = setup_self_pipe();
-	if (pipe_read_fd == -1)
+	setvbuf(stdout, nullptr, _IOLBF, 0);
+	setvbuf(stderr, nullptr, _IOLBF, 0);
+
+	if (!setup_signals())
+	{
+		perror("setup_signals");
+		return EXIT_FAILURE;
+	}
+	if (!api_init())
 	{
 		return EXIT_FAILURE;
 	}
 
-	const int server_fd = server_init(IP, PORT, IP_MODE_DUAL_STACK);
-	struct pollfd fds[POLL_EVENT_COUNT] = {
-	    {.fd = server_fd, .events = POLLIN, .revents = 0},
-	    {.fd = pipe_read_fd, .events = POLLIN, .revents = 0}
+	const char *bind_ip = getenv("BIND_IP");
+	if (bind_ip == nullptr || bind_ip[0] == '\0')
+	{
+		bind_ip = DEFAULT_BIND_IP;
+	}
+	const uint16_t port = resolve_port();
+
+	const int server_fd = server_init(bind_ip, port, IP_MODE_DUAL_STACK);
+	if (server_fd < 0)
+	{
+		return EXIT_FAILURE;
+	}
+
+	struct pollfd fds[2] = {
+	    {.fd = server_fd, .events = POLLIN},
+	    {.fd = g_signal_pipe[0], .events = POLLIN},
 	};
 
-	bool running = true;
-	api_init();
+	size_t active_children = 0;
 
-	while (running)
+	while (!g_shutdown_requested)
 	{
-		const int poll_result = poll(fds, POLL_EVENT_COUNT, -1);
-
-		if (poll_result < 0)
+		const int ready = poll(fds, 2, 5000);
+		if (ready < 0)
 		{
 			if (errno == EINTR)
 			{
+				active_children = reap_children(active_children);
 				continue;
 			}
-			perror("[ERRO]: Erro fatal no poll");
+			perror("poll");
 			break;
 		}
 
-		if (fds[1].revents & POLLIN)
+		if (ready == 0)
 		{
-			process_signals(pipe_read_fd, &running);
+			active_children = reap_children(active_children);
+			game_purge_expired();
+			continue;
 		}
 
-		if (fds[0].revents & POLLIN)
+		if ((fds[1].revents & POLLIN) != 0)
 		{
-			accept_and_fork(server_fd);
+			drain_signal_pipe();
+			active_children = reap_children(active_children);
+			if (g_shutdown_requested)
+			{
+				break;
+			}
+		}
+
+		if ((fds[0].revents & POLLIN) != 0)
+		{
+			struct sockaddr_storage client_addr;
+			socklen_t client_len = sizeof(client_addr);
+			const int client_fd = accept(server_fd, (struct sockaddr *)&client_addr, &client_len);
+			if (client_fd < 0)
+			{
+				if (errno == EINTR || errno == ECONNABORTED || errno == EAGAIN)
+				{
+					continue;
+				}
+				perror("accept");
+				continue;
+			}
+
+			active_children = reap_children(active_children);
+			if (active_children >= MAX_WORKERS)
+			{
+				http_send_status(client_fd, HTTP_STATUS_SERVICE_UNAVAILABLE, false);
+				close(client_fd);
+				continue;
+			}
+
+			const pid_t pid = fork();
+			if (pid < 0)
+			{
+				http_send_status(client_fd, HTTP_STATUS_SERVICE_UNAVAILABLE, false);
+				close(client_fd);
+			}
+			else if (pid == 0)
+			{
+				close(server_fd);
+				close(g_signal_pipe[0]);
+				close(g_signal_pipe[1]);
+				http_handle_client(client_fd);
+				close(client_fd);
+				_exit(EXIT_SUCCESS);
+			}
+			else
+			{
+				close(client_fd);
+				active_children++;
+			}
 		}
 	}
 
-	printf("[INFO]: Closing server socket and exiting...\n");
 	close(server_fd);
-	close(sig_pipe[0]);
-	close(sig_pipe[1]);
-
+	close(g_signal_pipe[0]);
+	close(g_signal_pipe[1]);
+	while (waitpid(-1, nullptr, 0) > 0)
+	{
+	}
+	printf("Servidor encerrado de forma limpa.\n");
 	return EXIT_SUCCESS;
 }

@@ -1,67 +1,47 @@
 <!doctype html>
-<html lang="pt-br">
+<html lang="pt-BR">
 	<head>
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-		<meta name="author" content="Gabriel Frigo" />
-		<title>Sala do Jogo</title>
-
-		<!-- Open Graph Meta Tags -->
-		<meta property="og:title" content="Jogo da Velha em C - Sala" />
-		<meta property="og:description" content="Jogue a partida multiplayer em tempo real." />
-		<meta property="og:image" content="https://game.gabrielfrigo.dev.br/img/game.png" />
-		<meta property="og:type" content="website" />
-		<meta property="og:locale" content="pt_BR" />
-		<link rel="icon" type="imagem/png" href="img/game.png" />
+		<title>Jogo da Velha | Partida</title>
+		<meta property="og:title" content="Jogo da Velha | Partida" />
+		<meta property="og:image" content="img/game.png" />
+		<link rel="icon" href="img/game.png" type="image/png" />
 		<link rel="stylesheet" href="css/sala.css" />
 	</head>
-
 	<body>
-		<div class="game-wrapper">
-			<div class="game-header">
-				<div
-					style="
-						display: flex;
-						align-items: center;
-						justify-content: center;
-						gap: 15px;
-						margin-bottom: 10px;
-					"
-				>
-					<img
-						src="img/game.png"
-						alt="Ícone da Sala"
-						style="width: 40px; height: 40px"
-					/>
-					<h2 style="margin: 0">
-						Sala: <span id="lblSala" class="highlight">...</span>
-					</h2>
-				</div>
-				<p>
-					Você é o jogador: <span id="lblJogador" class="highlight">...</span> (
-					<strong id="lblSimbolo">...</strong> )
-				</p>
-				<div id="statusTempo" class="status-banner timer">
-					⏳ Tempo restante: <span id="lblTempo">--:--</span>
-				</div>
-				<div id="statusTurno" class="status-banner">Aguardando...</div>
+		<main class="container">
+			<header class="match-header">
+				<img src="img/game.png" alt="Jogo da Velha" width="36" height="36" />
+				<h1>Sala <span id="lblSala">---</span></h1>
+			</header>
+
+			<div class="player-meta">
+				<span>Jogador: <strong id="lblJogador">---</strong></span>
+				<span>Símbolo: <strong id="lblSimbolo">-</strong></span>
 			</div>
 
-			<div class="board" id="tabuleiro">
-				<div class="cell" onclick="jogar(0)"></div>
-				<div class="cell" onclick="jogar(1)"></div>
-				<div class="cell" onclick="jogar(2)"></div>
-				<div class="cell" onclick="jogar(3)"></div>
-				<div class="cell" onclick="jogar(4)"></div>
-				<div class="cell" onclick="jogar(5)"></div>
-				<div class="cell" onclick="jogar(6)"></div>
-				<div class="cell" onclick="jogar(7)"></div>
-				<div class="cell" onclick="jogar(8)"></div>
+			<div id="statusTempo" class="timer-banner">
+				Tempo restante: <strong id="lblTempo">05:00</strong>
+			</div>
+			<div id="statusTurno" class="status-banner" role="status" aria-live="polite">
+				Conectando...
 			</div>
 
-			<button class="btn-voltar" onclick="voltarParaLobby()">🚪 Sair da Sala</button>
-		</div>
+			<div class="board" role="grid" aria-label="Tabuleiro do Jogo da Velha">
+				<button type="button" class="cell" data-cell="0" aria-label="Casa 1"></button>
+				<button type="button" class="cell" data-cell="1" aria-label="Casa 2"></button>
+				<button type="button" class="cell" data-cell="2" aria-label="Casa 3"></button>
+				<button type="button" class="cell" data-cell="3" aria-label="Casa 4"></button>
+				<button type="button" class="cell" data-cell="4" aria-label="Casa 5"></button>
+				<button type="button" class="cell" data-cell="5" aria-label="Casa 6"></button>
+				<button type="button" class="cell" data-cell="6" aria-label="Casa 7"></button>
+				<button type="button" class="cell" data-cell="7" aria-label="Casa 8"></button>
+				<button type="button" class="cell" data-cell="8" aria-label="Casa 9"></button>
+			</div>
 
-		<script src="js/sala.js"></script>
+			<button id="btnBackLobby" type="button" class="btn-voltar">Voltar ao Lobby</button>
+		</main>
+		<script src="js/sala.js" defer></script>
 	</body>
 </html>

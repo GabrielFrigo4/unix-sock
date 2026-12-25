@@ -6,18 +6,14 @@
 #include <stdint.h>
 #include <time.h>
 
-/* ── Constantes do Jogo ──────────────────────────────────── */
-
-constexpr size_t BOARD_SIZE = 9;
-constexpr size_t MAX_PLAYER_NAME = 33;
-constexpr size_t MAX_ROOMS = 16;
-constexpr time_t ROOM_DURATION_SECS = 300;
-constexpr time_t ROOM_GRACE_PERIOD_SECS = 10;
-constexpr size_t ROOM_ID_SIZE = 7;
-constexpr size_t GAME_JSON_BUFFER = 1024;
-constexpr size_t GAME_LIST_BUFFER = 8192;
-
-/* ── Tipos de Dados ──────────────────────────────────────── */
+enum { BOARD_SIZE = 9 };
+enum { MAX_PLAYER_NAME = 33 };
+enum { MAX_ROOMS = 16 };
+enum { ROOM_DURATION_SECS = 300 };
+enum { ROOM_GRACE_PERIOD_SECS = 10 };
+enum { ROOM_ID_SIZE = 7 };
+enum { GAME_JSON_BUFFER = 1024 };
+enum { GAME_LIST_BUFFER = 8192 };
 
 typedef enum game_symbol
 {
@@ -35,6 +31,7 @@ typedef struct game_room
 	game_symbol_t winner;
 	bool is_draw;
 	time_t created_at;
+	time_t finished_at;
 } game_room_t;
 
 typedef enum game_error
@@ -52,32 +49,33 @@ typedef enum game_error
 	GAME_ERR_IO
 } game_error_t;
 
-/* ── Interface do Motor de Jogo ──────────────────────────── */
+bool game_ensure_data_dir(void);
+[[nodiscard]] bool game_is_valid_room_id(const char *room_id);
+[[nodiscard]] bool game_json_append_escaped(
+    char *out, size_t cap, size_t *offset, const char *src
+);
 
 [[nodiscard]] game_error_t game_create_room(
     const char *room_id, const char *player_name, char *out_json, size_t json_size
 );
-
 [[nodiscard]] game_error_t game_join_room(
-    const char *room_id, const char *player_name, game_symbol_t *out_symbol
+    const char *room_id,
+    const char *player_name,
+    game_symbol_t *out_symbol,
+    char *out_json,
+    size_t json_size
 );
-
 [[nodiscard]] game_error_t game_make_move(
-    const char *room_id, const char *player_name, game_symbol_t symbol, size_t cell_index
+    const char *room_id,
+    const char *player_name,
+    game_symbol_t symbol,
+    size_t cell,
+    char *out_json,
+    size_t json_size
 );
-
-[[nodiscard]] game_error_t game_get_state(
-    const char *room_id, char *out_json, size_t json_size
-);
-
-[[nodiscard]] game_error_t game_list_rooms(char *out_json, size_t json_size);
-
+[[nodiscard]] game_error_t game_get_state(const char *room_id, char *out_json, size_t json_size);
+size_t game_list_rooms(char *out_json, size_t json_size);
 void game_purge_expired(void);
-
-[[nodiscard]] size_t game_active_count(void);
-
-[[nodiscard]] const char *game_error_string(game_error_t err);
-
-void game_ensure_data_dir(void);
+[[nodiscard]] const char *game_error_message(game_error_t err);
 
 #endif

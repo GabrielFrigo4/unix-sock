@@ -13,32 +13,46 @@ const UI = {
 	playerLabel: document.getElementById("lblJogador"),
 	symbolLabel: document.getElementById("lblSimbolo"),
 	statusBanner: document.getElementById("statusTurno"),
-	cells: document.querySelectorAll(".cell"),
+	cells: Array.from(document.querySelectorAll(".cell")),
 	tempoBanner: document.getElementById("statusTempo"),
 	tempoLabel: document.getElementById("lblTempo"),
+	backBtn: document.getElementById("btnBackLobby"),
 };
-
-UI.roomLabel.textContent = Config.roomId;
-UI.playerLabel.textContent = Config.playerName;
-UI.symbolLabel.textContent = Config.playerSymbol;
 
 const State = {
 	gameData: null,
+	remainingSecs: 300,
+	lastSyncMs: Date.now(),
 	isUpdating: false,
+	pollTimer: null,
+	clockTimer: null,
+};
+
+const stopTimers = () => {
+	if (State.pollTimer !== null) {
+		clearInterval(State.pollTimer);
+		State.pollTimer = null;
+	}
+	if (State.clockTimer !== null) {
+		clearInterval(State.clockTimer);
+		State.clockTimer = null;
+	}
 };
 
 const renderGameOver = () => {
+	stopTimers();
+	UI.tempoBanner.style.display = "none";
 	const { winner, players } = State.gameData;
 	if (winner === "Empate") {
 		UI.statusBanner.className = "status-banner empate";
 		UI.statusBanner.textContent = "Deu Velha! (Empate)";
 	} else if (winner === Config.playerSymbol) {
 		UI.statusBanner.className = "status-banner vitoria";
-		UI.statusBanner.textContent = `Vitória! Parabéns, ${Config.playerName}! 🎉`;
+		UI.statusBanner.textContent = `Vitória! Parabéns, ${Config.playerName}!`;
 	} else {
 		UI.statusBanner.className = "status-banner derrota";
 		const winnerName = winner === "X" ? players.X : players.O;
-		UI.statusBanner.textContent = `Derrota! Vitória de ${winnerName} 😢`;
+		UI.statusBanner.textContent = `Derrota! Vitória de ${winnerName}.`;
 	}
 };
 
@@ -46,12 +60,16 @@ const updateInterface = () => {
 	if (!State.gameData) return;
 
 	UI.cells.forEach((cell, index) => {
-		const value = State.gameData.board[index];
+		const value = State.gameData.board[index] || "";
 		cell.textContent = value;
-		cell.className = `cell ${value}`;
+		cell.className = value ? `cell ${value}` : "cell";
+		cell.disabled = Boolean(value || State.gameData.winner);
 	});
 
-	if (State.gameData.winner) return renderGameOver();
+	if (State.gameData.winner) {
+		renderGameOver();
+		return;
+	}
 
 	const isMyTurn = State.gameData.turn === Config.playerSymbol;
 	UI.statusBanner.textContent = isMyTurn
@@ -60,70 +78,57 @@ const updateInterface = () => {
 	UI.statusBanner.className = `status-banner ${isMyTurn ? "vez-ativa" : "vez-espera"}`;
 };
 
-const atualizarCronometro = () => {
-	if (!State.gameData) return;
+const updateClock = () => {
+	if (!State.gameData || State.gameData.winner) return;
 
-	if (State.gameData.winner) {
-		UI.tempoBanner.style.display = "none";
-		return;
-	}
-
-	const agoraSecs = Math.floor(Date.now() / 1000);
-	const tempoDecorrido = agoraSecs - State.gameData.createdAt;
-	const tempoRestante = 300 - tempoDecorrido;
-
-	if (tempoRestante <= 0) {
-		UI.tempoLabel.textContent = "00:00";
-		return;
-	}
-
-	const min = String(Math.floor(tempoRestante / 60)).padStart(2, "0");
-	const sec = String(tempoRestante % 60).padStart(2, "0");
+	const elapsed = Math.floor((Date.now() - State.lastSyncMs) / 1000);
+	const left = Math.max(0, State.remainingSecs - elapsed);
+	const min = String(Math.floor(left / 60)).padStart(2, "0");
+	const sec = String(left % 60).padStart(2, "0");
 	UI.tempoLabel.textContent = `${min}:${sec}`;
+	UI.tempoBanner.classList.toggle("urgente", left <= 60);
+};
 
-	if (tempoRestante <= 60) {
-		UI.tempoBanner.classList.add("urgente");
-	}
+const syncState = (data) => {
+	State.gameData = data;
+	State.remainingSecs = typeof data.remainingSecs === "number" ? data.remainingSecs : 300;
+	State.lastSyncMs = Date.now();
+	updateInterface();
+	updateClock();
 };
 
 const fetchServerState = async () => {
-	if (State.isUpdating || State.gameData?.winner) return;
-
+	if (State.isUpdating || document.hidden || State.gameData?.winner) return;
 	try {
-		const res = await fetch(`/api/rooms/${Config.roomId}`);
-
+		const res = await fetch(`/api/rooms/${encodeURIComponent(Config.roomId)}`);
 		if (res.status === 404) {
-			if (!State.gameData?.winner) {
-				alert("⏰ Tempo Esgotado! A sala foi encerrada pelo servidor.");
-				window.location.href = "/";
-			}
+			stopTimers();
+			UI.statusBanner.className = "status-banner derrota";
+			UI.statusBanner.textContent = "Sala encerrada ou inexistente. Volte ao lobby.";
 			return;
 		}
-
+		if (!res.ok) return;
 		const data = await res.json();
-		if (State.isUpdating) return;
-		State.gameData = data;
-
-		updateInterface();
-		atualizarCronometro();
-	} catch (e) {
-		console.error("Erro ao buscar estado:", e);
+		if (!State.isUpdating) syncState(data);
+	} catch {
+		UI.statusBanner.textContent = "Reconectando ao servidor...";
 	}
 };
 
-window.jogar = async (index) => {
+const makeMove = async (index) => {
 	if (
+		State.isUpdating ||
 		!State.gameData ||
 		State.gameData.winner ||
 		State.gameData.turn !== Config.playerSymbol ||
 		State.gameData.board[index]
-	)
+	) {
 		return;
+	}
 
 	State.isUpdating = true;
-
 	try {
-		const res = await fetch(`/api/rooms/${Config.roomId}/move`, {
+		const res = await fetch(`/api/rooms/${encodeURIComponent(Config.roomId)}/move`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({
@@ -132,27 +137,33 @@ window.jogar = async (index) => {
 				cell: index,
 			}),
 		});
-
-		if (!res.ok) {
-			const data = await res.json();
-			console.warn("Jogada rejeitada:", data.error);
+		const data = await res.json();
+		if (res.ok) {
+			syncState(data);
 		} else {
-			const data = await res.json();
-			State.gameData = data;
-			updateInterface();
-			atualizarCronometro();
+			UI.statusBanner.textContent = data.error || "Jogada inválida.";
 		}
-	} catch (e) {
-		console.error("Erro ao enviar jogada:", e);
+	} catch {
+		UI.statusBanner.textContent = "Erro de conexão ao enviar jogada.";
 	} finally {
 		State.isUpdating = false;
 	}
 };
 
-window.voltarParaLobby = () => {
-	window.location.href = "/";
-};
+document.addEventListener("DOMContentLoaded", () => {
+	UI.roomLabel.textContent = Config.roomId;
+	UI.playerLabel.textContent = Config.playerName;
+	UI.symbolLabel.textContent = Config.playerSymbol;
 
-setInterval(atualizarCronometro, 1000);
-setInterval(fetchServerState, 512);
-fetchServerState();
+	UI.cells.forEach((cell) => {
+		cell.addEventListener("click", () => makeMove(Number(cell.dataset.cell)));
+	});
+	UI.backBtn.addEventListener("click", () => {
+		stopTimers();
+		window.location.href = "/";
+	});
+
+	State.clockTimer = setInterval(updateClock, 1000);
+	State.pollTimer = setInterval(fetchServerState, 512);
+	fetchServerState();
+});

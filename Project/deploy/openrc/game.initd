@@ -1,0 +1,26 @@
+#!/sbin/openrc-run
+
+name="game"
+description="Servidor HTTP/1.1 POSIX Socket (Jogo da Velha)"
+command="${GAME_DIR:-/opt/game}/game"
+command_user="${GAME_USER:-game}:${GAME_GROUP:-game}"
+directory="${GAME_DIR:-/opt/game}"
+supervisor="supervise-daemon"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/${RC_SVCNAME}.log"
+error_log="/var/log/${RC_SVCNAME}.err"
+
+depend() {
+	need net
+	after firewall
+}
+
+start_pre() {
+	checkpath --directory --owner "${command_user}" --mode 0750 "${directory}/data"
+	checkpath --file --owner "${command_user}" --mode 0640 "${output_log}" "${error_log}"
+	if [ -z "${ADMIN_USER:-}" ] || [ -z "${ADMIN_PASS:-}" ]; then
+		eerror "Defina ADMIN_USER e ADMIN_PASS em /etc/conf.d/${RC_SVCNAME}"
+		return 1
+	fi
+	export ADMIN_USER ADMIN_PASS BIND_IP PORT
+}

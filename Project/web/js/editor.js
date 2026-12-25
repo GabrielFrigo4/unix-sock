@@ -1,223 +1,243 @@
 const UI = {
-	fileList: document.getElementById("fileList"),
-	editor: document.getElementById("meuEditor"),
-	currentFileSpan: document.getElementById("currentFile"),
-	btnSave: document.getElementById("btnSalvar"),
-	btnDelete: document.getElementById("btnExcluir"),
-	btnNew: document.getElementById("btnNovo"),
-	inputNew: document.getElementById("newFileName"),
-	statusMsg: document.getElementById("statusMensagem"),
 	loginOverlay: document.getElementById("loginOverlay"),
-	loginError: document.getElementById("loginError"),
+	loginForm: document.getElementById("loginForm"),
+	adminUser: document.getElementById("adminUser"),
+	adminPass: document.getElementById("adminPass"),
 	btnLogin: document.getElementById("btnLogin"),
-	inputUser: document.getElementById("adminUser"),
-	inputPass: document.getElementById("adminPass"),
+	loginError: document.getElementById("loginError"),
+	fileList: document.getElementById("fileList"),
+	newFileName: document.getElementById("newFileName"),
+	btnNew: document.getElementById("btnNew"),
+	currentFileLabel: document.getElementById("currentFileLabel"),
+	fileContent: document.getElementById("fileContent"),
+	btnSave: document.getElementById("btnSave"),
+	btnDelete: document.getElementById("btnDelete"),
+	statusMsg: document.getElementById("statusMsg"),
 };
 
 const State = {
-	currentFile: null,
+	token: sessionStorage.getItem("admin_token") || "",
+	currentFile: "",
+	pollTimer: null,
+	statusTimer: null,
+	isRefreshing: false,
 };
 
-const getToken = () => sessionStorage.getItem("admin_token");
-const setToken = (token) => sessionStorage.setItem("admin_token", token);
-const clearToken = () => sessionStorage.removeItem("admin_token");
+const authHeaders = () => (State.token ? { Authorization: `Bearer ${State.token}` } : {});
 
-const authHeaders = () => ({
-	Authorization: `Bearer ${getToken()}`,
-});
-
-const showLoginForm = () => {
-	UI.loginOverlay.style.display = "flex";
-	UI.loginError.textContent = "";
-};
-
-const hideLoginForm = () => {
-	UI.loginOverlay.style.display = "none";
-};
-
-const handleUnauthorized = (res) => {
-	if (res.status === 401) {
-		clearToken();
-		showLoginForm();
-		return true;
-	}
-	return false;
-};
-
-const doLogin = async () => {
-	const user = UI.inputUser.value.trim();
-	const pass = UI.inputPass.value;
-
-	if (!user || !pass) {
-		UI.loginError.textContent = "Preencha todos os campos.";
-		return;
-	}
-
-	try {
-		const res = await fetch("/api/auth/login", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ user, pass }),
-		});
-
-		if (!res.ok) {
-			UI.loginError.textContent = "Credenciais inválidas.";
-			return;
-		}
-
-		const data = await res.json();
-		setToken(data.token);
-		hideLoginForm();
-		refreshFileList();
-	} catch (e) {
-		UI.loginError.textContent = "Erro de conexão.";
-	}
-};
-
-const refreshFileList = async () => {
-	if (!getToken()) {
-		showLoginForm();
-		return;
-	}
-
-	try {
-		const res = await fetch("/api/files", { headers: authHeaders() });
-		if (handleUnauthorized(res)) return;
-
-		const files = await res.json();
-
-		if (files.length === 0) {
-			UI.fileList.innerHTML = "<li>Nenhum arquivo encontrado</li>";
-			return;
-		}
-
-		UI.fileList.innerHTML = files
-			.map((file) => {
-				const activeClass = file === State.currentFile ? 'class="ativo"' : "";
-				return `<li ${activeClass} onclick="openFile('${file}')">${file}</li>`;
-			})
-			.join("");
-	} catch (e) {
-		console.error("Erro ao listar arquivos:", e);
-	}
-};
-
-const showStatus = (message, type) => {
-	UI.statusMsg.textContent = message;
-	UI.statusMsg.className = `status-visivel ${type}`;
-	setTimeout(() => {
-		UI.statusMsg.className = "status-oculto";
+const showStatus = (msg) => {
+	if (State.statusTimer !== null) clearTimeout(State.statusTimer);
+	UI.statusMsg.textContent = msg;
+	State.statusTimer = setTimeout(() => {
+		UI.statusMsg.textContent = "";
+		State.statusTimer = null;
 	}, 3000);
 };
 
-window.openFile = async (fileName) => {
-	if (!getToken()) return showLoginForm();
+const stopPolling = () => {
+	if (State.pollTimer !== null) {
+		clearInterval(State.pollTimer);
+		State.pollTimer = null;
+	}
+};
 
-	State.currentFile = fileName;
-	UI.currentFileSpan.textContent = fileName;
-	UI.editor.disabled = false;
-	UI.btnSave.disabled = false;
-	UI.btnDelete.disabled = false;
-	UI.editor.placeholder = "Carregando...";
+const requireLogin = (message = "") => {
+	State.token = "";
+	sessionStorage.removeItem("admin_token");
+	stopPolling();
+	UI.loginOverlay.style.display = "flex";
+	UI.loginError.textContent = message;
+};
 
-	const res = await fetch(`/api/data/${fileName}`, { headers: authHeaders() });
-	if (handleUnauthorized(res)) return;
+const renderFileList = (files) => {
+	if (!Array.isArray(files) || files.length === 0) {
+		const li = document.createElement("li");
+		li.textContent = "Nenhum arquivo encontrado";
+		UI.fileList.replaceChildren(li);
+		return;
+	}
 
-	const text = res.ok ? await res.text() : "";
+	const items = files.map((file) => {
+		const li = document.createElement("li");
+		li.dataset.file = file;
+		li.textContent = file;
+		if (file === State.currentFile) li.classList.add("active");
+		return li;
+	});
+	UI.fileList.replaceChildren(...items);
+};
 
-	UI.editor.value = text;
-	UI.editor.placeholder = "Digite aqui...";
-	refreshFileList();
+const refreshFileList = async () => {
+	if (!State.token || State.isRefreshing || document.hidden) return;
+	State.isRefreshing = true;
+	try {
+		const res = await fetch("/api/files", { headers: authHeaders() });
+		if (res.status === 401) {
+			requireLogin("Sessão expirada. Faça login novamente.");
+			return;
+		}
+		if (!res.ok) return;
+		renderFileList(await res.json());
+	} catch {
+		showStatus("Erro ao listar arquivos.");
+	} finally {
+		State.isRefreshing = false;
+	}
+};
+
+const openFile = async (fileName) => {
+	if (!State.token) return;
+	try {
+		const res = await fetch(`/api/data/${encodeURIComponent(fileName)}`, {
+			headers: authHeaders(),
+		});
+		if (res.status === 401) {
+			requireLogin("Sessão expirada.");
+			return;
+		}
+		if (!res.ok) {
+			showStatus("Falha ao abrir arquivo.");
+			return;
+		}
+		const content = await res.text();
+		State.currentFile = fileName;
+		UI.currentFileLabel.textContent = fileName;
+		UI.fileContent.value = content;
+		UI.fileContent.disabled = false;
+		UI.btnSave.disabled = false;
+		UI.btnDelete.disabled = false;
+		await refreshFileList();
+	} catch {
+		showStatus("Erro de rede ao abrir arquivo.");
+	}
 };
 
 const saveCurrentFile = async () => {
-	if (!State.currentFile || UI.btnSave.disabled || !getToken()) return;
-
-	UI.btnSave.textContent = "Salvando...";
+	if (!State.token || !State.currentFile) return;
 	UI.btnSave.disabled = true;
-
-	const res = await fetch(`/api/data/${State.currentFile}`, {
-		method: "PUT",
-		headers: { "Content-Type": "text/plain", ...authHeaders() },
-		body: UI.editor.value,
-	});
-
-	if (handleUnauthorized(res)) return;
-
-	const success = res.ok;
-	showStatus(
-		success ? "Salvo com sucesso!" : "Erro ao salvar.",
-		success ? "sucesso" : "erro",
-	);
-
-	UI.btnSave.textContent = "Salvar Arquivo";
-	UI.btnSave.disabled = false;
+	UI.btnSave.textContent = "Salvando...";
+	try {
+		const res = await fetch(`/api/data/${encodeURIComponent(State.currentFile)}`, {
+			method: "PUT",
+			headers: { ...authHeaders(), "Content-Type": "text/plain; charset=utf-8" },
+			body: UI.fileContent.value,
+		});
+		if (res.status === 401) {
+			requireLogin("Sessão expirada.");
+			return;
+		}
+		showStatus(res.ok ? "Arquivo salvo." : "Falha ao salvar arquivo.");
+	} catch {
+		showStatus("Erro de conexão ao salvar.");
+	} finally {
+		UI.btnSave.disabled = false;
+		UI.btnSave.textContent = "Salvar";
+	}
 };
 
-UI.btnSave.onclick = saveCurrentFile;
-
-UI.btnNew.onclick = async () => {
-	const rawName = UI.inputNew.value.trim();
-	if (!rawName || !getToken()) return;
-
-	const fileName = rawName.includes(".") ? rawName : `${rawName}.txt`;
-
-	await fetch(`/api/data/${fileName}`, {
-		method: "POST",
-		headers: authHeaders(),
-		body: "",
-	});
-
-	UI.inputNew.value = "";
-	window.openFile(fileName);
+const createNewFile = async () => {
+	const name = UI.newFileName.value.trim();
+	if (!State.token || !name) return;
+	try {
+		const res = await fetch(`/api/data/${encodeURIComponent(name)}`, {
+			method: "POST",
+			headers: { ...authHeaders(), "Content-Type": "text/plain; charset=utf-8" },
+			body: "",
+		});
+		if (res.status === 401) {
+			requireLogin("Sessão expirada.");
+			return;
+		}
+		if (!res.ok) {
+			showStatus("Nome inválido ou falha ao criar.");
+			return;
+		}
+		UI.newFileName.value = "";
+		await openFile(name);
+	} catch {
+		showStatus("Erro de rede ao criar arquivo.");
+	}
 };
 
-UI.btnDelete.onclick = async () => {
-	if (!State.currentFile || !confirm(`Tem certeza que deseja excluir ${State.currentFile}?`))
-		return;
-
+const deleteCurrentFile = async () => {
+	if (!State.token || !State.currentFile) return;
 	UI.btnDelete.disabled = true;
-	const res = await fetch(`/api/data/${State.currentFile}`, {
-		method: "DELETE",
-		headers: authHeaders(),
+	try {
+		const res = await fetch(`/api/data/${encodeURIComponent(State.currentFile)}`, {
+			method: "DELETE",
+			headers: authHeaders(),
+		});
+		if (res.status === 401) {
+			requireLogin("Sessão expirada.");
+			return;
+		}
+		if (!res.ok) {
+			showStatus("Falha ao excluir arquivo.");
+			return;
+		}
+		State.currentFile = "";
+		UI.currentFileLabel.textContent = "Nenhum arquivo selecionado";
+		UI.fileContent.value = "";
+		UI.fileContent.disabled = true;
+		UI.btnSave.disabled = true;
+		showStatus("Arquivo excluído.");
+		await refreshFileList();
+	} catch {
+		showStatus("Erro de conexão ao excluir.");
+	} finally {
+		UI.btnDelete.disabled = !State.currentFile;
+	}
+};
+
+const startSession = () => {
+	UI.loginOverlay.style.display = "none";
+	UI.loginError.textContent = "";
+	refreshFileList();
+	stopPolling();
+	State.pollTimer = setInterval(refreshFileList, 2048);
+};
+
+document.addEventListener("DOMContentLoaded", () => {
+	UI.loginForm.addEventListener("submit", async (event) => {
+		event.preventDefault();
+		UI.btnLogin.disabled = true;
+		UI.loginError.textContent = "";
+		try {
+			const res = await fetch("/api/auth/login", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					username: UI.adminUser.value.trim(),
+					password: UI.adminPass.value,
+				}),
+			});
+			const data = await res.json();
+			if (!res.ok || !data.token) {
+				UI.loginError.textContent = data.error || "Credenciais inválidas.";
+				return;
+			}
+			State.token = data.token;
+			sessionStorage.setItem("admin_token", State.token);
+			UI.adminPass.value = "";
+			startSession();
+		} catch {
+			UI.loginError.textContent = "Erro de conexão.";
+		} finally {
+			UI.btnLogin.disabled = false;
+		}
 	});
 
-	if (handleUnauthorized(res)) return;
+	UI.fileList.addEventListener("click", (event) => {
+		const li = event.target.closest("li[data-file]");
+		if (li) openFile(li.dataset.file);
+	});
+	UI.btnSave.addEventListener("click", saveCurrentFile);
+	UI.btnNew.addEventListener("click", createNewFile);
+	UI.btnDelete.addEventListener("click", deleteCurrentFile);
 
-	if (res.ok) {
-		State.currentFile = null;
-		UI.currentFileSpan.textContent = "Nenhum arquivo selecionado";
-		UI.editor.value = "";
-		UI.editor.disabled = true;
-		UI.btnSave.disabled = true;
-		UI.btnDelete.disabled = true;
-		showStatus("Excluído com sucesso!", "sucesso");
-		refreshFileList();
+	if (State.token) {
+		startSession();
 	} else {
-		showStatus("Erro ao excluir.", "erro");
-		UI.btnDelete.disabled = false;
-	}
-};
-
-UI.btnLogin.onclick = doLogin;
-UI.inputPass.addEventListener("keydown", (event) => {
-	if (event.key === "Enter") doLogin();
-});
-
-window.addEventListener("keydown", (event) => {
-	if ((event.ctrlKey || event.metaKey) && event.key === "s") {
-		event.preventDefault();
-		saveCurrentFile();
+		requireLogin();
 	}
 });
-
-window.onload = () => {
-	if (getToken()) {
-		hideLoginForm();
-		refreshFileList();
-	} else {
-		showLoginForm();
-	}
-};
-
-setInterval(refreshFileList, 2048);

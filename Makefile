@@ -145,3 +145,10 @@ actions-rerun:
 
 actions-cancel:
 	PYTHONDONTWRITEBYTECODE=1 python3 .scripts/actions.py cancel $(ACTIONS_REPOS)
+
+.PHONY: test audit
+test:
+	$(MAKE) -C Project test
+
+audit:
+	$(MAKE) -C Project clean build test

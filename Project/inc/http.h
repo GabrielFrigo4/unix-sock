@@ -1,25 +1,25 @@
 #ifndef HTTP_H
 #define HTTP_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-/* ── Códigos de Status HTTP ──────────────────────────────── */
+enum { HTTP_STATUS_OK = 200 };
+enum { HTTP_STATUS_BAD_REQUEST = 400 };
+enum { HTTP_STATUS_UNAUTHORIZED = 401 };
+enum { HTTP_STATUS_FORBIDDEN = 403 };
+enum { HTTP_STATUS_NOT_FOUND = 404 };
+enum { HTTP_STATUS_NOT_ALLOWED = 405 };
+enum { HTTP_STATUS_CONFLICT = 409 };
+enum { HTTP_STATUS_PAYLOAD_TOO_LARGE = 413 };
+enum { HTTP_STATUS_URI_TOO_LONG = 414 };
+enum { HTTP_STATUS_TOO_MANY = 429 };
+enum { HTTP_STATUS_INTERNAL_SERVER_ERROR = 500 };
+enum { HTTP_STATUS_SERVICE_UNAVAILABLE = 503 };
 
-constexpr int HTTP_STATUS_OK = 200;
-constexpr int HTTP_STATUS_BAD_REQUEST = 400;
-constexpr int HTTP_STATUS_UNAUTHORIZED = 401;
-constexpr int HTTP_STATUS_FORBIDDEN = 403;
-constexpr int HTTP_STATUS_NOT_FOUND = 404;
-constexpr int HTTP_STATUS_NOT_ALLOWED = 405;
-constexpr int HTTP_STATUS_CONFLICT = 409;
-constexpr int HTTP_STATUS_URI_TOO_LONG = 414;
-constexpr int HTTP_STATUS_TOO_MANY = 429;
-constexpr int HTTP_STATUS_INTERNAL_SERVER_ERROR = 500;
-
-/* ── Configurações e Limites ─────────────────────────────── */
-
-constexpr size_t MAX_HTTP_HEADERS = 32;
+enum { MAX_HTTP_HEADERS = 32 };
+enum { MAX_PAYLOAD_SIZE = 1048576 };
 
 typedef enum http_method
 {
@@ -54,33 +54,20 @@ typedef enum response_mode
 	RES_MODE_FILE
 } response_mode_t;
 
-/* ── Estruturas de Protocolo ─────────────────────────────── */
-
 typedef struct http_response
 {
 	int status_code;
-	const char *status_message;
 	const char *content_type;
-	size_t header_count;
-	http_header_t headers[MAX_HTTP_HEADERS];
 	response_mode_t mode;
-	union {
-		struct
-		{
-			size_t body_len;
-			const char *body;
-		};
-		const char *file_path;
-	};
+	const char *body;
+	size_t body_len;
+	const char *file_path;
+	bool keep_alive;
 } http_response_t;
 
-/* ── Interface do Servidor HTTP ──────────────────────────── */
-
-void http_send_response(const int client_socket, const http_response_t *const res);
-void http_send_status(
-    const int client_socket, const int status_code, const char *const status_msg,
-    const char *const body
-);
-void http_handle_client(const int client_socket);
+[[nodiscard]] const char *http_get_header(const http_request_t *req, const char *key);
+bool http_send_response(int client_socket, const http_response_t *res);
+bool http_send_status(int client_socket, int status_code, bool keep_alive);
+void http_handle_client(int client_socket);
 
 #endif

@@ -1,0 +1,7 @@
+GAME_USER="game"
+GAME_GROUP="game"
+GAME_DIR="/opt/game"
+BIND_IP="::1"
+PORT="35441"
+ADMIN_USER=""
+ADMIN_PASS=""

@@ -1,36 +1,41 @@
 #!/usr/bin/env sh
 set -eu
 
-if [ -z "${1:-}" ]; then
-	echo "Erro: Informe o diretório a ser copiado." >&2
+SRC="${1:-}"
+if [ -z "${SRC}" ] || [ ! -e "${SRC}" ]; then
+	printf 'Uso: %s <arquivo_ou_diretorio>
+' "$0" >&2
 	exit 1
 fi
 
+SERVER_IP="${PERSONAL_SERVER_IP:?Defina PERSONAL_SERVER_IP}"
+SERVER_USER="${PERSONAL_SERVER_USER:-alpine}"
+APP_DIR="${GAME_APP_DIR:-/opt/game}"
 KEY="${PERSONAL_SERVER_KEY:-}"
-if [ -z "${KEY}" ] || [ ! -f "${KEY}" ]; then
-	for _cand in \
-		"${VAULT_DIR:-}/keys/ssh-key-personal-server.key" \
-		"${HOME}/.local/share/vault/keys/ssh-key-personal-server.key" \
-		"${HOME}/.vault/keys/ssh-key-personal-server.key" \
-		"${HOME}/.key/ssh-key-personal-server.key"; do
-		if [ -f "${_cand}" ]; then
-			KEY="${_cand}"
-			break
-		fi
-	done
-fi
+NAME="$(basename "${SRC}")"
+STAMP="$(date -u +%Y%m%d%H%M%S)-$$"
+STAGE="${APP_DIR}/.stage-${NAME}-${STAMP}"
+BACKUP="${APP_DIR}/.bak-${NAME}-${STAMP}"
 
-SERVER_IP="${PERSONAL_SERVER_IP:-}"
-SERVER_USER="${PERSONAL_SERVER_USER:-ubuntu}"
-USER_HOST="${SERVER_USER}@${SERVER_IP}"
-TARGET_PATH="/home/${SERVER_USER}/game/${1}"
-PARENT_DIR="$(dirname "${TARGET_PATH}")"
-
+SSH_OPTS="-o BatchMode=yes -o StrictHostKeyChecking=accept-new"
 if [ -n "${KEY}" ] && [ -f "${KEY}" ]; then
 	chmod 0600 "${KEY}" 2> "/dev/null" || true
-	ssh -i "${KEY}" "${USER_HOST}" "mkdir -p \"${PARENT_DIR}\" && rm -rf \"${TARGET_PATH}\""
-	scp -r -i "${KEY}" "${1}" "${USER_HOST}:${TARGET_PATH}"
-else
-	ssh "${USER_HOST}" "mkdir -p \"${PARENT_DIR}\" && rm -rf \"${TARGET_PATH}\""
-	scp -r "${1}" "${USER_HOST}:${TARGET_PATH}"
+	SSH_OPTS="${SSH_OPTS} -i ${KEY}"
 fi
+
+TARGET="${SERVER_USER}@${SERVER_IP}"
+
+tar -C "$(dirname "${SRC}")" -czf - "${NAME}" | ssh ${SSH_OPTS} "${TARGET}" "
+	set -eu
+	mkdir -p '${APP_DIR}' '${STAGE}'
+	tar -xzf - -C '${STAGE}'
+	if [ -e '${APP_DIR}/${NAME}' ]; then
+		mv '${APP_DIR}/${NAME}' '${BACKUP}'
+	fi
+	if ! mv '${STAGE}/${NAME}' '${APP_DIR}/${NAME}'; then
+		[ -e '${BACKUP}' ] && mv '${BACKUP}' '${APP_DIR}/${NAME}'
+		rm -rf '${STAGE}'
+		exit 1
+	fi
+	rm -rf '${STAGE}' '${BACKUP}'
+"
