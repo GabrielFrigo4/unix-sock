@@ -1,0 +1,29 @@
+name: C Tests
+
+on:
+    push:
+        branches: [main, master]
+    pull_request:
+        branches: [main, master]
+    workflow_dispatch:
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    c-build-and-test:
+        name: Build & Test (Alpine / musl / C23)
+        runs-on: ubuntu-latest
+        container: alpine:latest
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install toolchain
+              run: apk add --no-cache build-base openssl-dev python3
+            - name: Build & Test C23 server
+              run: |
+                  make -C Project clean build
+                  make -C Project test
