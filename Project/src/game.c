@@ -953,6 +953,49 @@ game_error_t game_make_move(
 	return GAME_OK;
 }
 
+game_error_t game_reset_room(const char *room_id, char *out_json, size_t json_size)
+{
+	if (!game_is_valid_room_id(room_id))
+	{
+		return GAME_ERR_PARSE;
+	}
+
+	const int lock_fd = acquire_data_lock(LOCK_EX);
+	if (lock_fd < 0)
+	{
+		return GAME_ERR_IO;
+	}
+
+	purge_expired_unlocked();
+
+	game_room_t room;
+	if (!load_room_unlocked(room_id, &room))
+	{
+		release_data_lock(lock_fd);
+		return GAME_ERR_ROOM_NOT_FOUND;
+	}
+
+	memset(room.board, 0, sizeof(room.board));
+	room.turn = SYMBOL_X;
+	room.winner = SYMBOL_NONE;
+	room.is_draw = false;
+	room.finished_at = 0;
+	room.created_at = time(nullptr);
+
+	if (!save_room_unlocked(room_id, &room, false))
+	{
+		release_data_lock(lock_fd);
+		return GAME_ERR_IO;
+	}
+
+	if (out_json != nullptr && json_size > 0)
+	{
+		(void)serialize_room(&room, out_json, json_size);
+	}
+	release_data_lock(lock_fd);
+	return GAME_OK;
+}
+
 game_error_t game_get_state(const char *room_id, char *out_json, size_t json_size)
 {
 	if (!game_is_valid_room_id(room_id))

@@ -1,11 +1,13 @@
 #!/sbin/openrc-run
 
 name="game"
-description="Servidor HTTP/1.1 POSIX Socket (Jogo da Velha)"
+description="Servidor HTTP/1.1 POSIX Socket V2 (Jogo da Velha)"
 command="${GAME_DIR:-/opt/game}/game"
 command_user="${GAME_USER:-game}:${GAME_GROUP:-game}"
 directory="${GAME_DIR:-/opt/game}"
 supervisor="supervise-daemon"
+respawn_delay=2
+respawn_max=5
 pidfile="/run/${RC_SVCNAME}.pid"
 output_log="/var/log/${RC_SVCNAME}.log"
 error_log="/var/log/${RC_SVCNAME}.err"

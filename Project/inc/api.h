@@ -5,6 +5,6 @@
 #include <stdbool.h>
 
 [[nodiscard]] bool api_init(void);
-[[nodiscard]] bool api_handle_request(int client_socket, http_request_t *req);
+[[nodiscard]] bool api_handle_request(const http_request_t *req, bool keep_alive, http_reply_t *reply);
 
 #endif

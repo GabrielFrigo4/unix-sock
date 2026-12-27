@@ -1,6 +1,7 @@
 #ifndef HTTP_H
 #define HTTP_H
 
+#include "game.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -20,6 +21,8 @@ enum { HTTP_STATUS_SERVICE_UNAVAILABLE = 503 };
 
 enum { MAX_HTTP_HEADERS = 32 };
 enum { MAX_PAYLOAD_SIZE = 1048576 };
+enum { HTTP_HEADER_READ_BUFFER = 8192 };
+enum { HTTP_MAX_PATH_LEN = 256 };
 
 typedef enum http_method
 {
@@ -51,23 +54,51 @@ typedef struct http_request
 typedef enum response_mode
 {
 	RES_MODE_MEMORY,
-	RES_MODE_FILE
+	RES_MODE_FILE,
+	RES_MODE_SSE
 } response_mode_t;
 
-typedef struct http_response
+typedef struct http_reply
 {
 	int status_code;
 	const char *content_type;
 	response_mode_t mode;
-	const char *body;
+	char *body;
 	size_t body_len;
-	const char *file_path;
+	char file_path[512];
 	bool keep_alive;
-} http_response_t;
+	char sse_room_id[ROOM_ID_SIZE];
+	bool has_sse_broadcast;
+	char sse_broadcast_room[ROOM_ID_SIZE];
+	char *sse_broadcast_json;
+} http_reply_t;
 
 [[nodiscard]] const char *http_get_header(const http_request_t *req, const char *key);
-bool http_send_response(int client_socket, const http_response_t *res);
-bool http_send_status(int client_socket, int status_code, bool keep_alive);
-void http_handle_client(int client_socket);
+[[nodiscard]] const char *http_status_text(int code);
+[[nodiscard]] const char *http_mime_type(const char *path);
+[[nodiscard]] http_method_t http_parse_method(const char *s);
+[[nodiscard]] bool http_parse_content_length(const char *val, size_t *out);
+[[nodiscard]] bool http_should_keep_alive(const http_request_t *req);
+
+void http_reply_init(http_reply_t *reply);
+void http_reply_free(http_reply_t *reply);
+void http_reply_set_memory(
+    http_reply_t *reply, int status_code, const char *content_type, const char *body, size_t len, bool keep_alive
+);
+void http_reply_set_status(http_reply_t *reply, int status_code, bool keep_alive);
+void http_reply_set_file(
+    http_reply_t *reply, int status_code, const char *content_type, const char *path, bool keep_alive
+);
+void http_reply_set_sse(
+    http_reply_t *reply, const char *room_id, const char *initial_state_json
+);
+void http_reply_set_sse_broadcast(
+    http_reply_t *reply, const char *room_id, const char *state_json
+);
+
+void http_build_response_headers(
+    const http_reply_t *reply, size_t content_len, char *out_buf, size_t out_cap, size_t *out_len
+);
+void http_dispatch_request(const http_request_t *req, bool keep_alive, http_reply_t *reply);
 
 #endif

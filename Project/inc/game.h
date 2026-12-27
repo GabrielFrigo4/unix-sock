@@ -73,6 +73,9 @@ bool game_ensure_data_dir(void);
     char *out_json,
     size_t json_size
 );
+[[nodiscard]] game_error_t game_reset_room(
+    const char *room_id, char *out_json, size_t json_size
+);
 [[nodiscard]] game_error_t game_get_state(const char *room_id, char *out_json, size_t json_size);
 size_t game_list_rooms(char *out_json, size_t json_size);
 void game_purge_expired(void);

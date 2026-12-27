@@ -1,7 +1,8 @@
+# Configuracao do servico OpenRC para o servidor Jogo da Velha (V2)
 GAME_USER="game"
 GAME_GROUP="game"
 GAME_DIR="/opt/game"
-BIND_IP="::1"
+BIND_IP="127.0.0.1"
 PORT="35441"
 ADMIN_USER=""
 ADMIN_PASS=""

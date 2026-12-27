@@ -18,20 +18,14 @@ static const char ROUTE_DATA_PREFIX[] = "/api/data/";
 static const char ROUTE_FILES[] = "/api/files";
 static const char DATA_DIR[] = "./data";
 
-static bool send_json(int client_socket, int status, const char *body)
+static void set_json(http_reply_t *reply, int status, const char *body, bool keep_alive)
 {
-	const http_response_t res = {
-	    .status_code = status,
-	    .content_type = "application/json; charset=utf-8",
-	    .mode = RES_MODE_MEMORY,
-	    .body = body,
-	    .body_len = strlen(body),
-	    .keep_alive = true,
-	};
-	return http_send_response(client_socket, &res);
+	http_reply_set_memory(
+	    reply, status, "application/json; charset=utf-8", body, strlen(body), keep_alive
+	);
 }
 
-static bool send_json_error(int client_socket, int status, const char *msg)
+static void set_json_error(http_reply_t *reply, int status, const char *msg, bool keep_alive)
 {
 	char buf[512];
 	size_t off = 0;
@@ -40,12 +34,13 @@ static bool send_json_error(int client_socket, int status, const char *msg)
 	off = sizeof(prefix) - 1;
 	if (!game_json_append_escaped(buf, sizeof(buf) - 4, &off, msg))
 	{
-		return send_json(client_socket, status, "{\"error\":\"Erro interno\"}");
+		set_json(reply, status, "{\"error\":\"Erro interno\"}", keep_alive);
+		return;
 	}
 	buf[off++] = '"';
 	buf[off++] = '}';
 	buf[off] = '\0';
-	return send_json(client_socket, status, buf);
+	set_json(reply, status, buf, keep_alive);
 }
 
 static const char *find_body_value(const char *body, const char *key)
@@ -233,35 +228,35 @@ static int game_error_to_http_status(game_error_t err)
 	return HTTP_STATUS_INTERNAL_SERVER_ERROR;
 }
 
-static bool check_admin_auth(int client_socket, const http_request_t *req)
+static bool check_admin_auth(const http_request_t *req, bool keep_alive, http_reply_t *reply)
 {
 	const char *auth_hdr = http_get_header(req, "Authorization");
 	if (auth_hdr == nullptr || strncmp(auth_hdr, "Bearer ", 7) != 0)
 	{
-		send_json_error(client_socket, HTTP_STATUS_UNAUTHORIZED, "Autenticação necessária.");
+		set_json_error(reply, HTTP_STATUS_UNAUTHORIZED, "Autenticacao necessaria.", keep_alive);
 		return false;
 	}
 	if (!auth_validate_token(auth_hdr + 7))
 	{
-		send_json_error(client_socket, HTTP_STATUS_UNAUTHORIZED, "Token inválido ou expirado.");
+		set_json_error(reply, HTTP_STATUS_UNAUTHORIZED, "Token invalido ou expirado.", keep_alive);
 		return false;
 	}
 	return true;
 }
 
-static void handle_create_room(int client_socket, const http_request_t *req)
+static void handle_create_room(const http_request_t *req, bool keep_alive, http_reply_t *reply)
 {
 	char player[MAX_PLAYER_NAME] = {0};
 	if (!body_extract_string(req->body, "player", player, sizeof(player)) || player[0] == '\0')
 	{
-		send_json_error(client_socket, HTTP_STATUS_BAD_REQUEST, "Campo 'player' obrigatório.");
+		set_json_error(reply, HTTP_STATUS_BAD_REQUEST, "Campo 'player' obrigatorio.", keep_alive);
 		return;
 	}
 
 	char room_id[ROOM_ID_SIZE];
 	if (!generate_room_id(room_id))
 	{
-		send_json_error(client_socket, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Falha ao gerar ID da sala.");
+		set_json_error(reply, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Falha ao gerar ID da sala.", keep_alive);
 		return;
 	}
 
@@ -269,7 +264,7 @@ static void handle_create_room(int client_socket, const http_request_t *req)
 	const game_error_t err = game_create_room(room_id, player, state_json, sizeof(state_json));
 	if (err != GAME_OK)
 	{
-		send_json_error(client_socket, game_error_to_http_status(err), game_error_message(err));
+		set_json_error(reply, game_error_to_http_status(err), game_error_message(err), keep_alive);
 		return;
 	}
 
@@ -281,17 +276,17 @@ static void handle_create_room(int client_socket, const http_request_t *req)
 	    room_id,
 	    state_json
 	);
-	send_json(client_socket, HTTP_STATUS_OK, resp);
+	set_json(reply, HTTP_STATUS_OK, resp, keep_alive);
 }
 
-static void handle_list_rooms(int client_socket)
+static void handle_list_rooms(bool keep_alive, http_reply_t *reply)
 {
 	char list_json[GAME_LIST_BUFFER];
 	game_list_rooms(list_json, sizeof(list_json));
-	send_json(client_socket, HTTP_STATUS_OK, list_json);
+	set_json(reply, HTTP_STATUS_OK, list_json, keep_alive);
 }
 
-static void handle_room_action(int client_socket, const http_request_t *req)
+static void handle_room_action(const http_request_t *req, bool keep_alive, http_reply_t *reply)
 {
 	const char *rest = req->path + strlen(ROUTE_ROOMS_SLASH);
 	char room_id[ROOM_ID_SIZE] = {0};
@@ -300,14 +295,14 @@ static void handle_room_action(int client_socket, const http_request_t *req)
 
 	if (id_len != ROOM_ID_SIZE - 1)
 	{
-		send_json_error(client_socket, HTTP_STATUS_BAD_REQUEST, "ID de sala inválido.");
+		set_json_error(reply, HTTP_STATUS_BAD_REQUEST, "ID de sala invalido.", keep_alive);
 		return;
 	}
 	memcpy(room_id, rest, ROOM_ID_SIZE - 1);
 	room_id[ROOM_ID_SIZE - 1] = '\0';
 	if (!game_is_valid_room_id(room_id))
 	{
-		send_json_error(client_socket, HTTP_STATUS_BAD_REQUEST, "ID de sala inválido.");
+		set_json_error(reply, HTTP_STATUS_BAD_REQUEST, "ID de sala invalido.", keep_alive);
 		return;
 	}
 
@@ -315,17 +310,35 @@ static void handle_room_action(int client_socket, const http_request_t *req)
 	{
 		if (req->method != HTTP_GET)
 		{
-			http_send_status(client_socket, HTTP_STATUS_NOT_ALLOWED, true);
+			http_reply_set_status(reply, HTTP_STATUS_NOT_ALLOWED, keep_alive);
 			return;
 		}
 		char state_json[GAME_JSON_BUFFER];
 		const game_error_t err = game_get_state(room_id, state_json, sizeof(state_json));
 		if (err != GAME_OK)
 		{
-			send_json_error(client_socket, game_error_to_http_status(err), game_error_message(err));
+			set_json_error(reply, game_error_to_http_status(err), game_error_message(err), keep_alive);
 			return;
 		}
-		send_json(client_socket, HTTP_STATUS_OK, state_json);
+		set_json(reply, HTTP_STATUS_OK, state_json, keep_alive);
+		return;
+	}
+
+	if (strcmp(slash, "/events") == 0)
+	{
+		if (req->method != HTTP_GET)
+		{
+			http_reply_set_status(reply, HTTP_STATUS_NOT_ALLOWED, keep_alive);
+			return;
+		}
+		char state_json[GAME_JSON_BUFFER];
+		const game_error_t err = game_get_state(room_id, state_json, sizeof(state_json));
+		if (err != GAME_OK)
+		{
+			set_json_error(reply, game_error_to_http_status(err), game_error_message(err), keep_alive);
+			return;
+		}
+		http_reply_set_sse(reply, room_id, state_json);
 		return;
 	}
 
@@ -334,7 +347,7 @@ static void handle_room_action(int client_socket, const http_request_t *req)
 		char player[MAX_PLAYER_NAME] = {0};
 		if (!body_extract_string(req->body, "player", player, sizeof(player)) || player[0] == '\0')
 		{
-			send_json_error(client_socket, HTTP_STATUS_BAD_REQUEST, "Campo 'player' obrigatório.");
+			set_json_error(reply, HTTP_STATUS_BAD_REQUEST, "Campo 'player' obrigatorio.", keep_alive);
 			return;
 		}
 		game_symbol_t sym = SYMBOL_NONE;
@@ -342,7 +355,7 @@ static void handle_room_action(int client_socket, const http_request_t *req)
 		const game_error_t err = game_join_room(room_id, player, &sym, state_json, sizeof(state_json));
 		if (err != GAME_OK)
 		{
-			send_json_error(client_socket, game_error_to_http_status(err), game_error_message(err));
+			set_json_error(reply, game_error_to_http_status(err), game_error_message(err), keep_alive);
 			return;
 		}
 		char resp[GAME_JSON_BUFFER + 128];
@@ -354,7 +367,8 @@ static void handle_room_action(int client_socket, const http_request_t *req)
 		    (sym == SYMBOL_X) ? 'X' : 'O',
 		    state_json
 		);
-		send_json(client_socket, HTTP_STATUS_OK, resp);
+		set_json(reply, HTTP_STATUS_OK, resp, keep_alive);
+		http_reply_set_sse_broadcast(reply, room_id, state_json);
 		return;
 	}
 
@@ -367,17 +381,17 @@ static void handle_room_action(int client_socket, const http_request_t *req)
 		    !body_extract_string(req->body, "symbol", sym_str, sizeof(sym_str)) ||
 		    !body_extract_int(req->body, "cell", &cell))
 		{
-			send_json_error(client_socket, HTTP_STATUS_BAD_REQUEST, "Campos 'player', 'symbol' e 'cell' obrigatórios.");
+			set_json_error(reply, HTTP_STATUS_BAD_REQUEST, "Campos 'player', 'symbol' e 'cell' obrigatorios.", keep_alive);
 			return;
 		}
 		if (sym_str[1] != '\0' || (sym_str[0] != 'X' && sym_str[0] != 'O'))
 		{
-			send_json_error(client_socket, HTTP_STATUS_BAD_REQUEST, "Símbolo deve ser 'X' ou 'O'.");
+			set_json_error(reply, HTTP_STATUS_BAD_REQUEST, "Simbolo deve ser 'X' ou 'O'.", keep_alive);
 			return;
 		}
 		if (cell < 0 || cell >= (int)BOARD_SIZE)
 		{
-			send_json_error(client_socket, HTTP_STATUS_BAD_REQUEST, game_error_message(GAME_ERR_INVALID_CELL));
+			set_json_error(reply, HTTP_STATUS_BAD_REQUEST, game_error_message(GAME_ERR_INVALID_CELL), keep_alive);
 			return;
 		}
 
@@ -388,48 +402,61 @@ static void handle_room_action(int client_socket, const http_request_t *req)
 		);
 		if (err != GAME_OK)
 		{
-			send_json_error(client_socket, game_error_to_http_status(err), game_error_message(err));
+			set_json_error(reply, game_error_to_http_status(err), game_error_message(err), keep_alive);
 			return;
 		}
-		send_json(client_socket, HTTP_STATUS_OK, state_json);
+		set_json(reply, HTTP_STATUS_OK, state_json, keep_alive);
+		http_reply_set_sse_broadcast(reply, room_id, state_json);
 		return;
 	}
 
-	http_send_status(client_socket, HTTP_STATUS_NOT_FOUND, true);
+	if (strcmp(slash, "/reset") == 0 && req->method == HTTP_POST)
+	{
+		char state_json[GAME_JSON_BUFFER];
+		const game_error_t err = game_reset_room(room_id, state_json, sizeof(state_json));
+		if (err != GAME_OK)
+		{
+			set_json_error(reply, game_error_to_http_status(err), game_error_message(err), keep_alive);
+			return;
+		}
+		set_json(reply, HTTP_STATUS_OK, state_json, keep_alive);
+		http_reply_set_sse_broadcast(reply, room_id, state_json);
+		return;
+	}
+
+	http_reply_set_status(reply, HTTP_STATUS_NOT_FOUND, keep_alive);
 }
 
-static void handle_auth_login(int client_socket, const http_request_t *req)
+static void handle_auth_login(const http_request_t *req, bool keep_alive, http_reply_t *reply)
 {
 	char user[AUTH_MAX_CREDENTIAL] = {0};
 	char pass[AUTH_MAX_CREDENTIAL] = {0};
 	if (!body_extract_string(req->body, "username", user, sizeof(user)) ||
 	    !body_extract_string(req->body, "password", pass, sizeof(pass)))
 	{
-		send_json_error(client_socket, HTTP_STATUS_BAD_REQUEST, "Credenciais ausentes.");
+		set_json_error(reply, HTTP_STATUS_BAD_REQUEST, "Credenciais ausentes.", keep_alive);
 		return;
 	}
 
 	char token[AUTH_TOKEN_SIZE];
 	if (!auth_login(user, pass, token, sizeof(token)))
 	{
-		const struct timespec delay = {.tv_sec = 0, .tv_nsec = 150000000L};
-		nanosleep(&delay, nullptr);
-		send_json_error(client_socket, HTTP_STATUS_UNAUTHORIZED, "Usuário ou senha inválidos.");
+		set_json_error(reply, HTTP_STATUS_UNAUTHORIZED, "Usuario ou senha invalidos.", keep_alive);
 		return;
 	}
 
 	char resp[128];
 	snprintf(resp, sizeof(resp), "{\"token\":\"%s\"}", token);
-	send_json(client_socket, HTTP_STATUS_OK, resp);
+	set_json(reply, HTTP_STATUS_OK, resp, keep_alive);
 }
 
-static void handle_admin_list_files(int client_socket)
+static void handle_admin_list_files(bool keep_alive, http_reply_t *reply)
 {
 	(void)game_ensure_data_dir();
 	DIR *dir = opendir(DATA_DIR);
 	if (dir == nullptr)
 	{
-		send_json_error(client_socket, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Falha ao abrir diretório de dados.");
+		set_json_error(reply, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Falha ao abrir diretorio de dados.", keep_alive);
 		return;
 	}
 
@@ -487,15 +514,15 @@ static void handle_admin_list_files(int client_socket)
 
 	out[off++] = ']';
 	out[off] = '\0';
-	send_json(client_socket, HTTP_STATUS_OK, out);
+	set_json(reply, HTTP_STATUS_OK, out, keep_alive);
 }
 
-static void handle_admin_file(int client_socket, const http_request_t *req)
+static void handle_admin_file(const http_request_t *req, bool keep_alive, http_reply_t *reply)
 {
 	const char *filename = req->path + strlen(ROUTE_DATA_PREFIX);
 	if (!is_safe_filename(filename))
 	{
-		send_json_error(client_socket, HTTP_STATUS_FORBIDDEN, "Nome de arquivo proibido.");
+		set_json_error(reply, HTTP_STATUS_FORBIDDEN, "Nome de arquivo proibido.", keep_alive);
 		return;
 	}
 
@@ -507,17 +534,10 @@ static void handle_admin_file(int client_socket, const http_request_t *req)
 		struct stat st;
 		if (stat(filepath, &st) != 0 || !S_ISREG(st.st_mode))
 		{
-			send_json_error(client_socket, HTTP_STATUS_NOT_FOUND, "Arquivo não encontrado.");
+			set_json_error(reply, HTTP_STATUS_NOT_FOUND, "Arquivo nao encontrado.", keep_alive);
 			return;
 		}
-		const http_response_t res = {
-		    .status_code = HTTP_STATUS_OK,
-		    .content_type = "text/plain; charset=utf-8",
-		    .mode = RES_MODE_FILE,
-		    .file_path = filepath,
-		    .keep_alive = true,
-		};
-		http_send_response(client_socket, &res);
+		http_reply_set_file(reply, HTTP_STATUS_OK, "text/plain; charset=utf-8", filepath, keep_alive);
 		return;
 	}
 
@@ -527,7 +547,7 @@ static void handle_admin_file(int client_socket, const http_request_t *req)
 		FILE *f = fopen(filepath, "wb");
 		if (f == nullptr)
 		{
-			send_json_error(client_socket, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Falha ao salvar arquivo.");
+			set_json_error(reply, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Falha ao salvar arquivo.", keep_alive);
 			return;
 		}
 		bool ok = true;
@@ -541,10 +561,10 @@ static void handle_admin_file(int client_socket, const http_request_t *req)
 		}
 		if (!ok)
 		{
-			send_json_error(client_socket, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Erro de escrita em disco.");
+			set_json_error(reply, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Erro de escrita em disco.", keep_alive);
 			return;
 		}
-		send_json(client_socket, HTTP_STATUS_OK, "{\"status\":\"saved\"}");
+		set_json(reply, HTTP_STATUS_OK, "{\"status\":\"saved\"}", keep_alive);
 		return;
 	}
 
@@ -552,14 +572,14 @@ static void handle_admin_file(int client_socket, const http_request_t *req)
 	{
 		if (remove(filepath) != 0)
 		{
-			send_json_error(client_socket, HTTP_STATUS_NOT_FOUND, "Arquivo não encontrado.");
+			set_json_error(reply, HTTP_STATUS_NOT_FOUND, "Arquivo nao encontrado.", keep_alive);
 			return;
 		}
-		send_json(client_socket, HTTP_STATUS_OK, "{\"status\":\"deleted\"}");
+		set_json(reply, HTTP_STATUS_OK, "{\"status\":\"deleted\"}", keep_alive);
 		return;
 	}
 
-	http_send_status(client_socket, HTTP_STATUS_NOT_ALLOWED, true);
+	http_reply_set_status(reply, HTTP_STATUS_NOT_ALLOWED, keep_alive);
 }
 
 bool api_init(void)
@@ -571,7 +591,7 @@ bool api_init(void)
 	return auth_init();
 }
 
-bool api_handle_request(int client_socket, http_request_t *req)
+bool api_handle_request(const http_request_t *req, bool keep_alive, http_reply_t *reply)
 {
 	if (strncmp(req->path, "/api/", 5) != 0)
 	{
@@ -582,21 +602,21 @@ bool api_handle_request(int client_socket, http_request_t *req)
 	{
 		if (req->method == HTTP_POST)
 		{
-			handle_create_room(client_socket, req);
+			handle_create_room(req, keep_alive, reply);
 			return true;
 		}
 		if (req->method == HTTP_GET)
 		{
-			handle_list_rooms(client_socket);
+			handle_list_rooms(keep_alive, reply);
 			return true;
 		}
-		http_send_status(client_socket, HTTP_STATUS_NOT_ALLOWED, true);
+		http_reply_set_status(reply, HTTP_STATUS_NOT_ALLOWED, keep_alive);
 		return true;
 	}
 
 	if (strncmp(req->path, ROUTE_ROOMS_SLASH, strlen(ROUTE_ROOMS_SLASH)) == 0)
 	{
-		handle_room_action(client_socket, req);
+		handle_room_action(req, keep_alive, reply);
 		return true;
 	}
 
@@ -604,17 +624,17 @@ bool api_handle_request(int client_socket, http_request_t *req)
 	{
 		if (req->method == HTTP_POST)
 		{
-			handle_auth_login(client_socket, req);
+			handle_auth_login(req, keep_alive, reply);
 			return true;
 		}
-		http_send_status(client_socket, HTTP_STATUS_NOT_ALLOWED, true);
+		http_reply_set_status(reply, HTTP_STATUS_NOT_ALLOWED, keep_alive);
 		return true;
 	}
 
 	if (strcmp(req->path, ROUTE_FILES) == 0 ||
 	    strncmp(req->path, ROUTE_DATA_PREFIX, strlen(ROUTE_DATA_PREFIX)) == 0)
 	{
-		if (!check_admin_auth(client_socket, req))
+		if (!check_admin_auth(req, keep_alive, reply))
 		{
 			return true;
 		}
@@ -622,16 +642,16 @@ bool api_handle_request(int client_socket, http_request_t *req)
 		{
 			if (req->method == HTTP_GET)
 			{
-				handle_admin_list_files(client_socket);
+				handle_admin_list_files(keep_alive, reply);
 				return true;
 			}
-			http_send_status(client_socket, HTTP_STATUS_NOT_ALLOWED, true);
+			http_reply_set_status(reply, HTTP_STATUS_NOT_ALLOWED, keep_alive);
 			return true;
 		}
-		handle_admin_file(client_socket, req);
+		handle_admin_file(req, keep_alive, reply);
 		return true;
 	}
 
-	http_send_status(client_socket, HTTP_STATUS_NOT_FOUND, true);
+	http_reply_set_status(reply, HTTP_STATUS_NOT_FOUND, keep_alive);
 	return true;
 }

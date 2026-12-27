@@ -8,147 +8,130 @@ MAKEFLAGS += --no-print-directory -s
 # License: MIT (c) 2026 GabrielFrigo
 # ----------------------------------------------------------------
 
-.PHONY: actions actions-audit actions-logs actions-logs-all actions-rerun actions-cancel all help build run update clean erase clangd format clang-format prettier lint hooks ci
+_PY_           = python3
+_PY_Windows_NT = python
+PYTHON        ?= $(_PY_$(OS))
 
+PY            = $(PYTHON) -B -X utf8
+UI            = $(PY) .scripts/_ui.py
+TASKS         = $(PY) .scripts/tasks
 ACTIONS_REPOS = .
-UI            = sh .scripts/ui.sh
+
+.PHONY: all help build run deploy update clean erase clangd format clang-format prettier lint hooks ci test audit actions actions-audit actions-logs actions-logs-all actions-rerun actions-cancel
+
+all: help
 
 ### ================================
 ### HELP & DOCUMENTATION
 ### ================================
 help:
-	. ./.scripts/ui.sh; \
-	printf "\n  Posix Socket — Servidor HTTP Concorrente C23 / FreeBSD kqueue\n"; \
-	_ui_help_sec "Compilação & Execução:"; \
-	_ui_help_cmd "build"          "Compila o servidor HTTP concorrente em Project/"; \
-	_ui_help_cmd "run"            "Executa o servidor localmente (porta padrão/admin)"; \
-	_ui_help_cmd "update"         "Dispara deploy e sincronização com o servidor Oracle"; \
-	_ui_help_cmd "clean"          "Remove objetos e binários compilados em Project/"; \
-	_ui_help_cmd "erase"          "Remove objetos, binários e a pasta de dados data/"; \
-	_ui_help_cmd "clangd"         "Gera compile_commands.json via bear para o LSP clangd"; \
-	_ui_help_sec "Qualidade & Governança:"; \
-	_ui_help_cmd "format"         "Formata fontes C (clang-format) e Markdown (Prettier)"; \
-	_ui_help_cmd "clang-format"   "Formata arquivos C com clang-format"; \
-	_ui_help_cmd "prettier"       "Formata arquivos Markdown com Prettier"; \
-	_ui_help_cmd "lint"           "Valida formatação com Prettier sem alterar arquivos"; \
-	_ui_help_cmd "hooks"          "Configura e ativa os quality gates locais (.githooks)"; \
-	_ui_help_cmd "ci"             "Executa pipeline local de validação e compilação"; \
-	_ui_help_sec "CI/CD & GitHub Actions:"; \
-	_ui_help_cmd "actions"          "Resumo enxuto dos últimos runs de CI/CD (via gh)"; \
-	_ui_help_cmd "actions-audit"    "Auditoria estruturada de CI/CD (jobs, falhas e sinais)"; \
-	_ui_help_cmd "actions-logs"     "Exibe logs de falha dos últimos runs (via gh)"; \
-	_ui_help_cmd "actions-logs-all" "Exibe log completo de todos os últimos runs (via gh)"; \
-	_ui_help_cmd "actions-rerun"    "Re-executa apenas jobs falhos/cancelados"; \
-	_ui_help_cmd "actions-cancel"   "Cancela todos os runs ativos/travados"; \
-	printf '\n'
-
-all: help
+	$(UI) help-header "Posix Socket - Servidor HTTP Concorrente C23 / kqueue / epoll / poll"
+	$(UI) help-sec "Compilação & Execução:"
+	$(UI) help-cmd "build"            "Compila o servidor HTTP concorrente em Project/"
+	$(UI) help-cmd "run"              "Executa o servidor localmente (porta padrão/admin)"
+	$(UI) help-cmd "test"             "Executa a suíte de testes em Project/"
+	$(UI) help-cmd "audit"            "Executa clean build test em Project/"
+	$(UI) help-cmd "deploy"           "Publica game e web via Python (tarfile + ssh)"
+	$(UI) help-cmd "update"           "Alias para deploy"
+	$(UI) help-cmd "clean"            "Remove objetos e binários compilados em Project/"
+	$(UI) help-cmd "erase"            "Remove objetos, binários e a pasta de dados data/"
+	$(UI) help-cmd "clangd"           "Gera compile_commands.json via bear para o LSP clangd"
+	$(UI) help-sec "Qualidade & Governança:"
+	$(UI) help-cmd "format"           "Formata fontes C (clang-format) e Markdown (Prettier)"
+	$(UI) help-cmd "clang-format"     "Formata arquivos C com clang-format"
+	$(UI) help-cmd "prettier"         "Formata arquivos Markdown com Prettier"
+	$(UI) help-cmd "lint"             "Valida formatação com Prettier sem alterar arquivos"
+	$(UI) help-cmd "hooks"            "Configura e ativa os quality gates locais (.githooks)"
+	$(UI) help-cmd "ci"               "Executa pipeline local de validação e compilação"
+	$(UI) help-sec "CI/CD & GitHub Actions:"
+	$(UI) help-cmd "actions"          "Resumo enxuto dos últimos runs de CI/CD (via gh)"
+	$(UI) help-cmd "actions-audit"    "Auditoria estruturada de CI/CD (jobs, falhas e sinais)"
+	$(UI) help-cmd "actions-logs"     "Exibe logs de falha dos últimos runs (via gh)"
+	$(UI) help-cmd "actions-logs-all" "Exibe log completo de todos os últimos runs (via gh)"
+	$(UI) help-cmd "actions-rerun"    "Re-executa apenas jobs falhos/cancelados"
+	$(UI) help-cmd "actions-cancel"   "Cancela todos os runs ativos/travados"
+	$(UI) blank
 
 ### ================================
 ### BUILD & EXECUTION PROJECT
 ### ================================
 build:
 	$(UI) step "Delegando compilação para Project/Makefile..."
-	(cd Project && $(MAKE) build)
+	$(MAKE) -C Project build
 
 run:
-	echo "🟢 Iniciando servidor a partir de Project/..."
-	(cd Project && $(MAKE) run)
+	$(UI) info "Iniciando servidor a partir de Project/..."
+	$(MAKE) -C Project run
 
-update:
-	$(UI) step "Disparando atualização remota via Project/..."
-	(cd Project && $(MAKE) update)
+deploy:
+	$(UI) step "Disparando deploy portável via Project/scripts/deploy.py..."
+	$(MAKE) -C Project deploy
+
+update: deploy
 
 clean:
 	$(UI) step "Limpando artefatos de compilação em Project/, caches e .venv..."
-	(cd Project && $(MAKE) clean)
-	rm -rf .venv
-	find . -type d -name "__pycache__" -exec rm -rf {} + 2> "/dev/null" || true
+	$(MAKE) -C Project clean
+	$(PY) -c "import shutil; shutil.rmtree('.venv', ignore_errors=True)"
+	$(TASKS) clean
 
 erase:
-	echo "🔥 Executando apagamento total em Project/..."
-	(cd Project && $(MAKE) erase)
+	$(UI) warn "Executando apagamento total em Project/..."
+	$(MAKE) -C Project erase
 
 clangd:
-	echo "📝 Atualizando compile_commands.json em Project/..."
-	(cd Project && $(MAKE) clangd)
+	$(UI) info "Atualizando compile_commands.json em Project/..."
+	$(MAKE) -C Project clangd
 
 ### ================================
 ### GOVERNANCE & QUALITY GATES
 ### ================================
 format: clang-format prettier
 	$(UI) ok "Formatação concluída!"
+
 clang-format:
 	$(UI) step "Formatando arquivos C/Header com clang-format..."
-	if command -v clang-format > "/dev/null" 2>&1; then \
-		find Project/src Project/inc -type f \( -name "*.c" -o -name "*.h" \) -exec clang-format -i {} + 2> "/dev/null" || true; \
-	fi
+	$(PY) -c "import pathlib, shutil, subprocess; cf = shutil.which('clang-format'); files = [str(p) for d in ('Project/src', 'Project/inc') for p in pathlib.Path(d).rglob('*') if p.suffix in ('.c', '.h')]; subprocess.run([cf, '-i', *files], check=False) if cf and files else None"
 
 prettier:
 	$(UI) step "Formatando arquivos com Prettier..."
-	if command -v prettier > "/dev/null" 2>&1; then \
-		find . -type f \( -name "*.md" -o -name "*.json" -o -name "*.jsonc" -o -name "*.yml" -o -name "*.yaml" -o -name "*.html" -o -name "*.css" \) \
-			-not -path "*/.git/*" -not -path "*/.venv/*" -not -path "*/node_modules/*" \
-			-not -path "*/var/*" -not -path "*/tmp/*" -not -path "*/build/*" -not -path "*/dist/*" \
-			-not -path "*/target/*" -not -path "*/.cache/*" \
-			-exec prettier --write {} + 2> "/dev/null" || true; \
-	elif command -v npx > "/dev/null" 2>&1; then \
-		find . -type f \( -name "*.md" -o -name "*.json" -o -name "*.jsonc" -o -name "*.yml" -o -name "*.yaml" -o -name "*.html" -o -name "*.css" \) \
-			-not -path "*/.git/*" -not -path "*/.venv/*" -not -path "*/node_modules/*" \
-			-not -path "*/var/*" -not -path "*/tmp/*" -not -path "*/build/*" -not -path "*/dist/*" \
-			-not -path "*/target/*" -not -path "*/.cache/*" \
-			-exec npx --yes prettier --write {} + 2> "/dev/null" || true; \
-	fi
+	$(TASKS) prettier --write
 
 lint:
 	$(UI) step "Validando formatação com Prettier..."
-	if command -v prettier > "/dev/null" 2>&1; then \
-		find . -type f \( -name "*.md" -o -name "*.json" -o -name "*.jsonc" -o -name "*.yml" -o -name "*.yaml" -o -name "*.html" -o -name "*.css" \) \
-			-not -path "*/.git/*" -not -path "*/.venv/*" -not -path "*/node_modules/*" \
-			-not -path "*/var/*" -not -path "*/tmp/*" -not -path "*/build/*" -not -path "*/dist/*" \
-			-not -path "*/target/*" -not -path "*/.cache/*" \
-			-exec prettier --check {} +; \
-	elif command -v npx > "/dev/null" 2>&1; then \
-		find . -type f \( -name "*.md" -o -name "*.json" -o -name "*.jsonc" -o -name "*.yml" -o -name "*.yaml" -o -name "*.html" -o -name "*.css" \) \
-			-not -path "*/.git/*" -not -path "*/.venv/*" -not -path "*/node_modules/*" \
-			-not -path "*/var/*" -not -path "*/tmp/*" -not -path "*/build/*" -not -path "*/dist/*" \
-			-not -path "*/target/*" -not -path "*/.cache/*" \
-			-exec npx --yes prettier --check {} +; \
-	fi
+	$(TASKS) prettier --check
 
 hooks:
-	echo "⚓ Configurando permissões e ativando .githooks..."
-	chmod 0755 .githooks/* 2> "/dev/null" || true
-	git config core.hooksPath .githooks 2> "/dev/null" || true
+	$(UI) step "Configurando permissões e ativando .githooks..."
+	$(TASKS) hooks
 	$(UI) ok "Posix Socket: core.hooksPath -> .githooks"
 
 ci: lint build
 	$(UI) ok "Pipeline local de validação e build concluída com sucesso!"
 
-### ================================
-### GITHUB ACTIONS CLI
-### ================================
-actions:
-	PYTHONDONTWRITEBYTECODE=1 python3 .scripts/actions.py summary $(ACTIONS_REPOS)
-
-actions-audit:
-	PYTHONDONTWRITEBYTECODE=1 python3 .scripts/actions.py audit $(ACTIONS_REPOS)
-
-actions-logs:
-	PYTHONDONTWRITEBYTECODE=1 python3 .scripts/actions.py logs-failed $(ACTIONS_REPOS)
-
-actions-logs-all:
-	PYTHONDONTWRITEBYTECODE=1 python3 .scripts/actions.py logs-all $(ACTIONS_REPOS)
-
-actions-rerun:
-	PYTHONDONTWRITEBYTECODE=1 python3 .scripts/actions.py rerun $(ACTIONS_REPOS)
-
-actions-cancel:
-	PYTHONDONTWRITEBYTECODE=1 python3 .scripts/actions.py cancel $(ACTIONS_REPOS)
-
-.PHONY: test audit
 test:
 	$(MAKE) -C Project test
 
 audit:
 	$(MAKE) -C Project clean build test
+
+### ================================
+### GITHUB ACTIONS CLI
+### ================================
+actions:
+	$(PY) .scripts/actions.py summary $(ACTIONS_REPOS)
+
+actions-audit:
+	$(PY) .scripts/actions.py audit $(ACTIONS_REPOS)
+
+actions-logs:
+	$(PY) .scripts/actions.py logs-failed $(ACTIONS_REPOS)
+
+actions-logs-all:
+	$(PY) .scripts/actions.py logs-all $(ACTIONS_REPOS)
+
+actions-rerun:
+	$(PY) .scripts/actions.py rerun $(ACTIONS_REPOS)
+
+actions-cancel:
+	$(PY) .scripts/actions.py cancel $(ACTIONS_REPOS)

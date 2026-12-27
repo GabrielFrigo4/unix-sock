@@ -445,3 +445,147 @@ def os_icon(
     if not glyph:
         glyph = DEFAULT_OS_ICON
     return f"{glyph} " if trailing_space else glyph
+
+
+def help_header(title: str, suffix: str = "", stream: TextIO | None = None) -> None:
+    """Emit a formatted Makefile help catalog header."""
+    target = sys.stdout if stream is None else stream
+    if has_color(target):
+        if suffix:
+            target.write(
+                f"\n  {ANSI_COLORS['white']}{title}{ANSI_COLORS['reset']} {suffix}\n"
+            )
+        else:
+            target.write(f"\n  {ANSI_COLORS['white']}{title}{ANSI_COLORS['reset']}\n")
+    else:
+        text = f"{title} {suffix}" if suffix else title
+        target.write(f"\n  {text}\n")
+    target.write("  ============================================================\n")
+    target.flush()
+
+
+def help_sec(title: str, stream: TextIO | None = None) -> None:
+    """Emit a section heading for Makefile help output."""
+    target = sys.stdout if stream is None else stream
+    if has_color(target):
+        target.write(f"\n  {ANSI_COLORS['yellow']}{title}{ANSI_COLORS['reset']}\n")
+    else:
+        target.write(f"\n  {title}\n")
+    target.flush()
+
+
+def help_sub(title: str, stream: TextIO | None = None) -> None:
+    """Emit a sub-section heading for Makefile help output."""
+    target = sys.stdout if stream is None else stream
+    if has_icons(target):
+        target.write(
+            f"  {ANSI_COLORS['blue']}  \u2500\u2500 {title} \u2500\u2500{ANSI_COLORS['reset']}\n"
+        )
+    elif has_color(target):
+        target.write(
+            f"  {ANSI_COLORS['blue']}  -- {title} --{ANSI_COLORS['reset']}\n"
+        )
+    else:
+        target.write(f"    -- {title} --\n")
+    target.flush()
+
+
+def help_cmd(
+    cmd: str,
+    desc: str,
+    *,
+    width: int = 22,
+    stream: TextIO | None = None,
+) -> None:
+    """Emit a formatted Makefile command entry."""
+    target = sys.stdout if stream is None else stream
+    if has_color(target):
+        target.write(
+            f"    {ANSI_COLORS['cyan_plain']}make {cmd:<{width}}{ANSI_COLORS['reset']} {desc}\n"
+        )
+    else:
+        target.write(f"    make {cmd:<{width}} {desc}\n")
+    target.flush()
+
+
+def help_var(
+    var: str,
+    desc: str,
+    *,
+    width: int = 47,
+    stream: TextIO | None = None,
+) -> None:
+    """Emit a formatted Makefile variable entry."""
+    target = sys.stdout if stream is None else stream
+    if has_color(target):
+        target.write(
+            f"    {ANSI_COLORS['magenta']}{var:<{width}}{ANSI_COLORS['reset']} {desc}\n"
+        )
+    else:
+        target.write(f"    {var:<{width}} {desc}\n")
+    target.flush()
+
+
+def _parse_width(args: list[str], default: int) -> tuple[int, list[str]]:
+    """Extract an optional leading ``--width N`` flag from CLI arguments."""
+    if len(args) >= 2 and args[0] == "--width" and args[1].isdigit():
+        return int(args[1]), args[2:]
+    return default, args
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for cross-platform Makefile and script invocation."""
+    args = sys.argv[1:] if argv is None else argv
+    if not args:
+        sys.stderr.write(
+            "Uso: _ui.py <ok|err|warn|info|sub|sec|step|banner|blank|"
+            "help-header|help-sec|help-sub|help-cmd|help-var> [args...]\n"
+        )
+        return 2
+    cmd, rest = args[0], args[1:]
+    msg = " ".join(rest)
+    if cmd == "ok":
+        ok(msg)
+    elif cmd == "err":
+        err(msg)
+    elif cmd == "warn":
+        warn(msg)
+    elif cmd == "info":
+        info(msg)
+    elif cmd == "sub":
+        sub(msg)
+    elif cmd == "sec":
+        help_sec(msg)
+    elif cmd == "step":
+        step(msg)
+    elif cmd == "banner":
+        banner(msg)
+    elif cmd == "blank":
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+    elif cmd == "help-header":
+        title = rest[0] if rest else ""
+        suffix = rest[1] if len(rest) > 1 else ""
+        help_header(title, suffix)
+    elif cmd == "help-sec":
+        help_sec(msg)
+    elif cmd == "help-sub":
+        help_sub(msg)
+    elif cmd == "help-cmd":
+        width, parsed = _parse_width(rest, 22)
+        name = parsed[0] if parsed else ""
+        desc = " ".join(parsed[1:]) if len(parsed) > 1 else ""
+        help_cmd(name, desc, width=width)
+    elif cmd == "help-var":
+        width, parsed = _parse_width(rest, 47)
+        name = parsed[0] if parsed else ""
+        desc = " ".join(parsed[1:]) if len(parsed) > 1 else ""
+        help_var(name, desc, width=width)
+    else:
+        sys.stderr.write(f"Comando UI desconhecido: {cmd}\n")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

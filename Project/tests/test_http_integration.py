@@ -151,6 +151,93 @@ class PosixSocketHttpTests(unittest.TestCase):
         st, _, _ = self._req("DELETE", "/api/data/nota.txt", headers=hdrs)
         self.assertEqual(st, 200)
 
+    def _read_sse_event(self, sock: socket.socket, buf: bytearray, timeout: float = 3.0) -> dict:
+        sock.settimeout(timeout)
+        while True:
+            sep = buf.find(b"\n\n")
+            if sep != -1:
+                block = bytes(buf[:sep]).decode("utf-8", errors="replace")
+                del buf[: sep + 2]
+                for line in block.splitlines():
+                    if line.startswith("data:"):
+                        return json.loads(line[5:].strip())
+                continue
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise AssertionError("SSE stream closed unexpectedly")
+            buf.extend(chunk)
+
+    def test_sse_realtime_events(self) -> None:
+        st, _, raw = self._req("POST", "/api/rooms", json.dumps({"player": "AliceSSE"}))
+        self.assertEqual(st, 200)
+        rid = json.loads(raw)["room_id"]
+
+        with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sse:
+            sse.sendall(
+                f"GET /api/rooms/{rid}/events HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n".encode(
+                    "ascii"
+                )
+            )
+            buf = bytearray()
+            while b"\r\n\r\n" not in buf:
+                chunk = sse.recv(4096)
+                self.assertTrue(chunk)
+                buf.extend(chunk)
+            hdr_end = buf.find(b"\r\n\r\n")
+            headers = bytes(buf[:hdr_end]).decode("utf-8", errors="replace")
+            del buf[: hdr_end + 4]
+            self.assertIn("200 OK", headers)
+            self.assertIn("text/event-stream", headers)
+
+            initial = self._read_sse_event(sse, buf)
+            self.assertEqual(initial["players"]["X"], "AliceSSE")
+            self.assertIsNone(initial["players"]["O"])
+
+            st, _, _ = self._req("POST", f"/api/rooms/{rid}/join", json.dumps({"player": "BobSSE"}))
+            self.assertEqual(st, 200)
+            after_join = self._read_sse_event(sse, buf)
+            self.assertEqual(after_join["players"]["O"], "BobSSE")
+
+            st, _, _ = self._req(
+                "POST",
+                f"/api/rooms/{rid}/move",
+                json.dumps({"player": "AliceSSE", "symbol": "X", "cell": 4}),
+            )
+            self.assertEqual(st, 200)
+            after_move = self._read_sse_event(sse, buf)
+            self.assertEqual(after_move["board"][4], "X")
+            self.assertEqual(after_move["turn"], "O")
+
+            st, _, _ = self._req("POST", f"/api/rooms/{rid}/reset")
+            self.assertEqual(st, 200)
+            after_reset = self._read_sse_event(sse, buf)
+            self.assertEqual(after_reset["board"], ["", "", "", "", "", "", "", "", ""])
+            self.assertEqual(after_reset["turn"], "X")
+
+    def test_static_large_sendfile(self) -> None:
+        blob_path = self.tmp_dir / "web" / "large_test.txt"
+        payload = ("0123456789abcdef\n" * 16384)
+        blob_path.write_text(payload, encoding="utf-8")
+        try:
+            st, ct, body = self._req("GET", "/large_test.txt")
+            self.assertEqual(st, 200)
+            self.assertIn("text/plain", ct)
+            self.assertEqual(len(body), len(payload))
+            self.assertEqual(body, payload)
+        finally:
+            blob_path.unlink(missing_ok=True)
+
+    def test_event_loop_concurrency(self) -> None:
+        import concurrent.futures
+
+        def fetch_index(_idx: int) -> int:
+            st, _, body = self._req("GET", "/")
+            return st if "Jogo da Velha" in body else 500
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            results = list(pool.map(fetch_index, range(24)))
+        self.assertEqual(results, [200] * 24)
+
 
 if __name__ == "__main__":
     unittest.main()

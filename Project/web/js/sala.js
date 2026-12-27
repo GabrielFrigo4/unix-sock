@@ -24,14 +24,30 @@ const State = {
 	remainingSecs: 300,
 	lastSyncMs: Date.now(),
 	isUpdating: false,
-	pollTimer: null,
+	eventSource: null,
+	fallbackTimer: null,
 	clockTimer: null,
+	stopped: false,
 };
 
-const stopTimers = () => {
-	if (State.pollTimer !== null) {
-		clearInterval(State.pollTimer);
-		State.pollTimer = null;
+const stopFallbackPolling = () => {
+	if (State.fallbackTimer !== null) {
+		clearInterval(State.fallbackTimer);
+		State.fallbackTimer = null;
+	}
+};
+
+const startFallbackPolling = () => {
+	if (State.stopped || State.fallbackTimer !== null) return;
+	State.fallbackTimer = setInterval(fetchServerState, 2000);
+};
+
+const stopConnections = () => {
+	State.stopped = true;
+	stopFallbackPolling();
+	if (State.eventSource !== null) {
+		State.eventSource.close();
+		State.eventSource = null;
 	}
 	if (State.clockTimer !== null) {
 		clearInterval(State.clockTimer);
@@ -40,7 +56,7 @@ const stopTimers = () => {
 };
 
 const renderGameOver = () => {
-	stopTimers();
+	stopConnections();
 	UI.tempoBanner.style.display = "none";
 	const { winner, players } = State.gameData;
 	if (winner === "Empate") {
@@ -48,11 +64,11 @@ const renderGameOver = () => {
 		UI.statusBanner.textContent = "Deu Velha! (Empate)";
 	} else if (winner === Config.playerSymbol) {
 		UI.statusBanner.className = "status-banner vitoria";
-		UI.statusBanner.textContent = `Vitória! Parabéns, ${Config.playerName}!`;
+		UI.statusBanner.textContent = `Vitoria! Parabens, ${Config.playerName}!`;
 	} else {
 		UI.statusBanner.className = "status-banner derrota";
 		const winnerName = winner === "X" ? players.X : players.O;
-		UI.statusBanner.textContent = `Derrota! Vitória de ${winnerName}.`;
+		UI.statusBanner.textContent = `Derrota! Vitoria de ${winnerName}.`;
 	}
 };
 
@@ -98,11 +114,11 @@ const syncState = (data) => {
 };
 
 const fetchServerState = async () => {
-	if (State.isUpdating || document.hidden || State.gameData?.winner) return;
+	if (State.stopped || State.isUpdating || document.hidden || State.gameData?.winner) return;
 	try {
 		const res = await fetch(`/api/rooms/${encodeURIComponent(Config.roomId)}`);
 		if (res.status === 404) {
-			stopTimers();
+			stopConnections();
 			UI.statusBanner.className = "status-banner derrota";
 			UI.statusBanner.textContent = "Sala encerrada ou inexistente. Volte ao lobby.";
 			return;
@@ -113,6 +129,41 @@ const fetchServerState = async () => {
 	} catch {
 		UI.statusBanner.textContent = "Reconectando ao servidor...";
 	}
+};
+
+const connectEventStream = () => {
+	if (typeof EventSource === "undefined") {
+		startFallbackPolling();
+		return;
+	}
+	const url = `/api/rooms/${encodeURIComponent(Config.roomId)}/events`;
+	const es = new EventSource(url);
+	State.eventSource = es;
+
+	es.onopen = () => {
+		stopFallbackPolling();
+	};
+
+	es.onmessage = (event) => {
+		if (State.stopped || !event.data) return;
+		try {
+			const data = JSON.parse(event.data);
+			if (!State.isUpdating) syncState(data);
+		} catch {
+			/* ignore malformed frame */
+		}
+	};
+
+	es.onerror = () => {
+		if (State.stopped || State.gameData?.winner) return;
+		if (es.readyState === EventSource.CLOSED) {
+			State.eventSource = null;
+			startFallbackPolling();
+		} else {
+			UI.statusBanner.textContent = "Reconectando ao servidor...";
+			startFallbackPolling();
+		}
+	};
 };
 
 const makeMove = async (index) => {
@@ -141,10 +192,10 @@ const makeMove = async (index) => {
 		if (res.ok) {
 			syncState(data);
 		} else {
-			UI.statusBanner.textContent = data.error || "Jogada inválida.";
+			UI.statusBanner.textContent = data.error || "Jogada invalida.";
 		}
 	} catch {
-		UI.statusBanner.textContent = "Erro de conexão ao enviar jogada.";
+		UI.statusBanner.textContent = "Erro de conexao ao enviar jogada.";
 	} finally {
 		State.isUpdating = false;
 	}
@@ -159,11 +210,13 @@ document.addEventListener("DOMContentLoaded", () => {
 		cell.addEventListener("click", () => makeMove(Number(cell.dataset.cell)));
 	});
 	UI.backBtn.addEventListener("click", () => {
-		stopTimers();
+		stopConnections();
 		window.location.href = "/";
 	});
+	window.addEventListener("beforeunload", stopConnections);
 
 	State.clockTimer = setInterval(updateClock, 1000);
-	State.pollTimer = setInterval(fetchServerState, 512);
-	fetchServerState();
+	fetchServerState().then(() => {
+		if (!State.stopped) connectEventStream();
+	});
 });

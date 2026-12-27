@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="60%" stop-color="#1e293b" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+    <radialGradient id="glowBlue" cx="80%" cy="25%" r="45%">
+      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowGreen" cx="15%" cy="85%" r="42%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.2" />
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="accentBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="630" fill="url(#bg)" />
+  <rect width="1200" height="630" fill="url(#glowBlue)" />
+  <rect width="1200" height="630" fill="url(#glowGreen)" />
+
+  <rect x="60" y="54" width="1080" height="522" rx="22" fill="#1e293b" fill-opacity="0.9" stroke="#475569" stroke-width="2" />
+  <rect x="60" y="54" width="1080" height="6" rx="3" fill="url(#accentBar)" />
+
+  <!-- Decorative Tic-Tac-Toe Board on the right -->
+  <g transform="translate(805, 165)">
+    <rect width="270" height="270" rx="18" fill="#0f172a" stroke="#475569" stroke-width="2" />
+    <line x1="90" y1="20" x2="90" y2="250" stroke="#475569" stroke-width="4" stroke-linecap="round" />
+    <line x1="180" y1="20" x2="180" y2="250" stroke="#475569" stroke-width="4" stroke-linecap="round" />
+    <line x1="20" y1="90" x2="250" y2="90" stroke="#475569" stroke-width="4" stroke-linecap="round" />
+    <line x1="20" y1="180" x2="250" y2="180" stroke="#475569" stroke-width="4" stroke-linecap="round" />
+    <!-- X marks -->
+    <g stroke="#3b82f6" stroke-width="8" stroke-linecap="round">
+      <line x1="34" y1="34" x2="70" y2="70" />
+      <line x1="70" y1="34" x2="34" y2="70" />
+      <line x1="117" y1="117" x2="153" y2="153" />
+      <line x1="153" y1="117" x2="117" y2="153" />
+      <line x1="200" y1="200" x2="236" y2="236" />
+      <line x1="236" y1="200" x2="200" y2="236" />
+    </g>
+    <!-- O marks -->
+    <g stroke="#10b981" stroke-width="8" fill="none">
+      <circle cx="218" cy="52" r="20" />
+      <circle cx="52" cy="218" r="20" />
+    </g>
+    <!-- Winning diagonal highlight -->
+    <line x1="28" y1="28" x2="242" y2="242" stroke="#60a5fa" stroke-opacity="0.45" stroke-width="5" stroke-linecap="round" />
+  </g>
+
+  <!-- Badge -->
+  <rect x="112" y="122" width="286" height="38" rx="19" fill="#3b82f6" fill-opacity="0.18" stroke="#3b82f6" stroke-opacity="0.5" />
+  <text x="255" y="147" fill="#93c5fd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="600" text-anchor="middle">HTTP/1.1 · C23 · POSIX</text>
+
+  <!-- Title -->
+  <text x="112" y="258" fill="#f8fafc" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="72" font-weight="800" letter-spacing="-1.5">Jogo da Velha</text>
+  <text x="112" y="322" fill="#3b82f6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="28" font-weight="600">Servidor Web em C23 + Sockets POSIX</text>
+  <text x="112" y="370" fill="#94a3b8" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="24" font-weight="400">Lobby multiplayer, salas em tempo real e editor admin</text>
+
+  <!-- Chips -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="19" font-weight="600">
+    <rect x="112" y="418" width="128" height="42" rx="10" fill="#0f172a" stroke="#475569" />
+    <text x="176" y="445" fill="#10b981" text-anchor="middle">Lobby</text>
+
+    <rect x="256" y="418" width="128" height="42" rx="10" fill="#0f172a" stroke="#475569" />
+    <text x="320" y="445" fill="#60a5fa" text-anchor="middle">Partida</text>
+
+    <rect x="400" y="418" width="150" height="42" rx="10" fill="#0f172a" stroke="#475569" />
+    <text x="475" y="445" fill="#f8fafc" text-anchor="middle">Editor Admin</text>
+  </g>
+
+  <line x1="112" y1="496" x2="1088" y2="496" stroke="#334155" stroke-width="2" />
+  <text x="112" y="534" fill="#10b981" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="21" font-weight="600">POSIX Sockets · Zero Dependências Externas</text>
+</svg>

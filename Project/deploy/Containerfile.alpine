@@ -1,0 +1,33 @@
+FROM alpine:3.21 AS builder
+
+RUN apk add --no-cache build-base musl-dev openssl-dev
+
+WORKDIR /build
+COPY Makefile ./
+COPY inc ./inc
+COPY src ./src
+
+RUN make build && strip game
+
+FROM alpine:3.21 AS runtime
+
+RUN apk add --no-cache libcrypto3 \
+	&& addgroup -S game \
+	&& adduser -S -G game -H -s /sbin/nologin game
+
+WORKDIR /opt/game
+
+COPY --from=builder /build/game /opt/game/game
+COPY web /opt/game/web
+
+RUN mkdir -p /opt/game/data \
+	&& chown -R game:game /opt/game
+
+USER game
+
+ENV BIND_IP="0.0.0.0" \
+	PORT="35441"
+
+EXPOSE 35441
+
+ENTRYPOINT ["/opt/game/game"]
