@@ -172,6 +172,22 @@ static void conn_reset_output(conn_t *c)
 	c->file_remaining = 0;
 }
 
+static bool conn_is_live(const conn_t *c)
+{
+	if (c == nullptr)
+	{
+		return false;
+	}
+	for (size_t i = 0; i < MAX_CONNS; i++)
+	{
+		if (g_conns[i] == c)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 static void conn_close(poller_t *poller, conn_t *c)
 {
 	if (c == nullptr)
@@ -865,7 +881,7 @@ void server_run(int server_fd, int signal_fd, volatile sig_atomic_t *shutdown_fl
 			}
 
 			conn_t *c = (conn_t *)tag;
-			if (c == nullptr)
+			if (!conn_is_live(c))
 			{
 				continue;
 			}
@@ -877,12 +893,12 @@ void server_run(int server_fd, int signal_fd, volatile sig_atomic_t *shutdown_fl
 			if ((ev & POLLER_READ) != 0)
 			{
 				conn_handle_read(poller, c);
-				if (c->fd < 0)
+				if (!conn_is_live(c))
 				{
 					continue;
 				}
 			}
-			if ((ev & POLLER_WRITE) != 0 && c->fd >= 0)
+			if ((ev & POLLER_WRITE) != 0 && conn_is_live(c))
 			{
 				conn_handle_write(poller, c);
 			}
