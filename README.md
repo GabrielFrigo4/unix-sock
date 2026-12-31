@@ -17,4 +17,4 @@ make -C Project test
 ## Deploy (Alpine Linux + OpenRC + Caddy)
 
 - Serviço OpenRC em `Project/deploy/openrc/game.initd` e `Project/deploy/openrc/game.confd` (escutando em `[::1]:35441` atrás do Caddy).
-- Deploy atômico via `Project/update-server.sh` (`tar` + `ssh` + `mv`, sem dependência de `rsync`).
+- Deploy atômico via `Project/scripts/deploy.py` (Python 3.11+ stdlib puro com `tarfile` + `ssh` nativo, staging atômico e rollback).
